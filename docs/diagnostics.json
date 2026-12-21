@@ -1,0 +1,141 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.12.12 (main, Feb  3 2026, 22:54:57) [MSC v.1944 64 bit (AMD64)]",
+  "runs": [
+    {
+      "model": "large-v3",
+      "device": "cuda",
+      "compute": "float16",
+      "seconds": 14.282756999999947,
+      "duration": 36.200875,
+      "segments": 8,
+      "language": "ru",
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 5070",
+        "util": 0,
+        "temp": 36,
+        "used": 4089,
+        "total": 12227
+      }
+    },
+    {
+      "model": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16",
+      "seconds": 2.984632199999851,
+      "duration": 36.200875,
+      "segments": 8,
+      "language": "ru",
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 5070",
+        "util": 0,
+        "temp": 37,
+        "used": 2693,
+        "total": 12227
+      }
+    }
+  ],
+  "packages": {
+    "anyio": "4.16.0",
+    "av": "19.1.0",
+    "certifi": "2026.11.20",
+    "charset-normalizer": "3.5.3",
+    "click": "8.5.1",
+    "colorama": "0.4.6",
+    "ctranslate2": "4.9.4",
+    "faster-whisper": "1.2.1",
+    "filelock": "4.7.0",
+    "flatbuffers": "26.12.11",
+    "fsspec": "2026.9.0",
+    "h11": "0.16.0",
+    "hf-xet": "1.8.2",
+    "httpcore2": "2.18.1",
+    "httpx2": "2.18.1",
+    "huggingface_hub": "2.8.0",
+    "idna": "3.22",
+    "iniconfig": "2.3.1",
+    "lxml": "6.2.1",
+    "numpy": "2.5.5",
+    "nvidia-cublas-cu12": "12.9.2.10",
+    "nvidia-cuda-nvrtc-cu12": "12.9.86",
+    "nvidia-cuda-runtime-cu12": "12.9.79",
+    "nvidia-cudnn-cu12": "9.29.0.40",
+    "nvidia-ml-py": "13.620.70",
+    "onnxruntime": "1.32.0",
+    "packaging": "26.4",
+    "pluggy": "1.7.0",
+    "protobuf": "7.37.1",
+    "Pygments": "2.21.0",
+    "PySide6_Addons": "6.12.1",
+    "PySide6_Essentials": "6.12.1",
+    "pytest": "9.2.0",
+    "python-docx": "1.2.0",
+    "PyYAML": "6.0.5",
+    "RapidFuzz": "4.0.1",
+    "requests": "2.34.2",
+    "sherpa_onnx": "2.0.4",
+    "sherpa-onnx-core": "2.0.4",
+    "shiboken6": "6.12.1",
+    "tokenizers": "0.23.3",
+    "tqdm": "4.70.2",
+    "truststore": "0.10.5",
+    "typing_extensions": "4.16.0",
+    "urllib3": "2.8.1"
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 5070",
+    "util": 8,
+    "temp": 40,
+    "used": 765,
+    "total": 12227
+  },
+  "cuda_devices": 1,
+  "ffmpeg": {
+    "libavutil": [
+      61,
+      19,
+      100
+    ],
+    "libavcodec": [
+      63,
+      24,
+      100
+    ],
+    "libavformat": [
+      63,
+      16,
+      100
+    ],
+    "libavdevice": [
+      63,
+      5,
+      100
+    ],
+    "libavfilter": [
+      12,
+      8,
+      100
+    ],
+    "libswscale": [
+      10,
+      5,
+      100
+    ],
+    "libswresample": [
+      7,
+      6,
+      100
+    ]
+  },
+  "qt": "6.12.1",
+  "compute": [
+    "bfloat16",
+    "float16",
+    "float32",
+    "int8",
+    "int8_bfloat16",
+    "int8_float16",
+    "int8_float32"
+  ],
+  "ok": true
+}
