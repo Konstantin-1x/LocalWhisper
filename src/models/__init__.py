@@ -1,13 +1,14 @@
-"""Pinned catalogue. Only an explicit download may contact a model host."""
+"""Offline model discovery, verification and revision activation."""
 
 import hashlib
-import json
-from pathlib import Path
+import re
 from shutil import disk_usage
 
 from src.core import Cancelled, ensure_vad, model_root, vad_ready
 
-INDEX = json.loads(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8"))
+from .catalog import INDEX, checked, read_json, write_json
+
+POINTER = ".localwhisper.json"
 # Guidance, not measured scores or hard VRAM limits.
 DETAILS = {
     "tiny": ("Быстрая проверка на коротких записях", "Базовое", "Наивысшая", "≈ 1 ГБ"),
@@ -36,10 +37,34 @@ MODELS = {name: size_text(byte_size(name)) for name in DETAILS}
 _invalid = set()
 
 
-def folder(name):
+def _base(name):
     if name not in MODELS:
         raise ValueError(name)
     return model_root() / name
+
+
+def revisions(name):
+    base = INDEX[name]
+    try:
+        data = read_json(_base(name) / POINTER)
+        active = checked(name, data["active"])
+        previous = checked(name, data["previous"]) if data.get("previous") else None
+        return active, previous
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return base, None
+
+
+def _directory(name, spec):
+    root = _base(name)
+    if spec["revision"] == INDEX[name]["revision"]:
+        return root
+    return root / (".lw-" + spec["revision"])
+
+
+def folder(name):
+    if name == "speaker" or not (_base(name) / POINTER).is_file():
+        return _base(name)
+    return _directory(name, revisions(name)[0])
 
 
 def _files(name):
@@ -47,7 +72,7 @@ def _files(name):
         from src.diarization import ASSETS, EMBEDDER, SEGMENTER_SHA256
 
         return {"model.onnx": (5_992_913, SEGMENTER_SHA256), EMBEDDER: ASSETS[1][1:]}
-    return INDEX[name]["files"]
+    return revisions(name)[0]["files"]
 
 
 def installed(name):
@@ -68,11 +93,11 @@ def installed(name):
 
 
 def present(name):
-    return any(path.is_file() for path in _targets(name))
+    return any(path.is_file() for path in _targets(name)) or any(_versions(name))
 
 
-def _targets(name):
-    root = folder(name)
+def _targets(name, root=None):
+    root = root or folder(name)
     for file in _files(name):
         yield root / file
         if name != "speaker":
@@ -81,9 +106,22 @@ def _targets(name):
         yield root / "LICENSE"
 
 
+def _versions(name):
+    if name != "speaker":
+        root = _base(name)
+        for child in root.glob(".lw-*"):
+            if (
+                re.fullmatch(r"\.lw-[0-9a-f]{40}", child.name)
+                and child.is_dir()
+                and child.resolve() == root.resolve() / child.name
+                and not child.is_symlink()
+            ):
+                yield child
+
+
 def _safe_root(name):
-    root = folder(name)
-    if root.resolve().parent != model_root().resolve() or root.is_symlink():
+    root = _base(name)
+    if root.resolve() != model_root().resolve() / name or root.is_symlink():
         raise OSError("Папка модели перенаправлена. Выберите другой каталог.")
     return root
 
@@ -91,12 +129,15 @@ def _safe_root(name):
 def remove(name):
     """Delete catalogue files only. Never recurse into a user-selected folder."""
     root = _safe_root(name)
-    for file in _targets(name):
-        if file.is_file():
-            file.unlink()
-    _invalid.discard(root)
-    if root.exists() and not any(root.iterdir()):
-        root.rmdir()
+    for directory in [*_versions(name), root]:
+        for file in _targets(name, directory):
+            if file.is_file():
+                file.unlink()
+        if directory == root and name != "speaker":
+            (root / POINTER).unlink(missing_ok=True)
+        _invalid.discard(directory)
+        if directory.exists() and not any(directory.iterdir()):
+            directory.rmdir()
 
 
 def _check(cancel):
@@ -124,7 +165,9 @@ def verify(name, progress, cancel):
     done = 0
     for file, (size, digest) in files.items():
         _check(cancel)
-        if not valid(root / file, size, digest, cancel, lambda n: progress(done + n, total)):
+        if not valid(
+            root / file, size, digest, cancel, lambda n, offset=done: progress(offset + n, total)
+        ):
             _invalid.add(root)
             raise ValueError(f"Проверка не пройдена для {file}. Повторите загрузку.")
         done += size
@@ -173,7 +216,7 @@ def _fetch(spec, file, path, size, digest, done, total, progress, cancel):
     partial.replace(path)
 
 
-def download(name, progress, cancel):
+def download(name, progress, cancel, *, target=None, rollback=False):
     _check(cancel)
     root = _safe_root(name)
     if name == "speaker":
@@ -182,16 +225,36 @@ def download(name, progress, cancel):
         setup(progress, cancel)
         verify(name, lambda *_: None, cancel)
         return
-    ensure_vad(cancel)
+    active, previous = revisions(name)
+    spec = checked(name, target) if target is not None else active
+    if rollback:
+        if not previous:
+            raise ValueError("Нет предыдущей версии")
+        spec = previous
+    switch = spec["revision"] != active["revision"]
+    if not switch and spec != active:
+        raise ValueError("Контрольные суммы загруженной ревизии изменились")
+    before = active if switch and installed(name) else None
+    dest = _directory(name, spec)
+    if dest != root and (dest.is_symlink() or dest.resolve() != root.resolve() / dest.name):
+        raise OSError("Недопустимая папка ревизии")
+    if not rollback:
+        ensure_vad(cancel)
+    root = dest
     root.mkdir(parents=True, exist_ok=True)
-    total = byte_size(name)
+    total = sum(v[0] for v in spec["files"].values())
     done = 0
-    for file, (size, digest) in _files(name).items():
+    for file, (size, digest) in spec["files"].items():
         _check(cancel)
         path = root / file
         if not valid(path, size, digest, cancel):
+            if rollback:
+                raise ValueError(f"Предыдущая копия повреждена: {file}")
             _invalid.add(root)
-            _fetch(INDEX[name], file, path, size, digest, done, total, progress, cancel)
+            _fetch(spec, file, path, size, digest, done, total, progress, cancel)
         done += size
         progress(done, total)
+    _check(cancel)
+    if switch:
+        write_json(_base(name) / POINTER, {"active": spec, "previous": before})
     _invalid.discard(root)
