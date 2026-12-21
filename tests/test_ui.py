@@ -8,6 +8,7 @@ from time import monotonic
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
@@ -48,6 +49,30 @@ class DesktopTests(unittest.TestCase):
         QTest.qWait(50)
         for chart in win.bench.charts:
             self.assertEqual(len(chart.points), 1)
+
+    def test_results_fill_available_width(self):
+        win = self.win
+        win.show_page(4)
+        if win.collapsed:
+            win.toggle_menu()
+        bench = win.bench
+        for has_rows in (False, True):
+            if has_rows:
+                bench.restore_report(Path(__file__).resolve().parents[1] / "docs/results.json")
+                self.assertEqual(bench.table.rowCount(), 48)
+                self.assertEqual(bench.best["batch"], 8)
+            for width, height in ((1084, 790), (1280, 720), (1920, 1080), (2560, 1440)):
+                win.resize(width, height)
+                QTest.qWait(60)
+                self.assertEqual(bench.header.length(), bench.table.viewport().width())
+                self.assertEqual(bench.table.horizontalScrollBar().maximum(), 0)
+        bench.table.selectRow(8)
+        self.assertIs(bench.charts[0].selected, bench.rows[8])
+        invalid = self.root / "report.json"
+        invalid.write_text('{"rows":[]}')
+        with self.assertRaises(ValueError):
+            bench.restore_report(invalid)
+        self.assertEqual(len(bench.rows), 48)
 
     def test_batch_history_editor(self):
         win = self.win
@@ -91,7 +116,13 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNotNone(edit)
         edit.setPlainText("Добрый день")
         editor.search.setFocus()
-        QTest.qWait(550)
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            loop = QEventLoop()
+            QTimer.singleShot(30, loop.quit)
+            loop.exec()
+            if win.history.get(win.last_key)["result"]["segments"][0]["text"] == "Добрый день":
+                break
         current = win.history.get(win.last_key)["result"]["segments"][0]
         self.assertEqual(current["text"], "Добрый день")
         with (

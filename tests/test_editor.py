@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QPushButton
 
@@ -63,7 +63,14 @@ class EditorTest(unittest.TestCase):
         editor.undo.click()
         self.assertEqual(editor.model.segments[0]["text"], "Добрый день")
         editor.redo.click()
-        QTest.qWait(650)
+        loop = QEventLoop()
+        poll = QTimer(interval=25)
+        poll.timeout.connect(lambda: loop.quit() if not editor.dirty and editor.job is None else None)
+        poll.start()
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec()
+        poll.stop()
+        self.assertEqual(editor.status.text(), "Сохранено")
         saved = editor.history.get(editor.key)["result"]["segments"]
         self.assertEqual(saved[1]["text"], "Второй вечер")
         self.assertEqual(saved[1]["start"], 1.25)

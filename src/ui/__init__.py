@@ -40,6 +40,8 @@ from .widgets import (
     INSPECTOR,
     MEDIA,
     NAV,
+    PANEL_GAP,
+    PANEL_PAD,
     RAIL,
     SPACE,
     DropArea,
@@ -190,6 +192,7 @@ class MainWindow(QMainWindow):
             return
         self.local_label.setVisible(self.width() >= 940)
         self.gpu_name.setVisible(self.width() >= 680)
+        self.fit_inspector()
         if self.height() < 430:
             for b in self.nav:
                 b.setFixedHeight(max(21, (self.height() - 135) // 7))
@@ -213,6 +216,16 @@ class MainWindow(QMainWindow):
         self.collapse.setToolTip("Развернуть меню" if self.collapsed else "Свернуть меню")
         for i, b in enumerate(self.nav):
             b.setText("" if self.collapsed else " " + PAGES[i])
+        self.fit_inspector()
+
+    def fit_inspector(self):
+        if not hasattr(self, "control_panel"):
+            return
+        available = self.width() - self.sidebar.width() - INSET * 3
+        width = max(324, min(INSPECTOR, round(available * 0.45)))
+        self.control_panel.setFixedWidth(width)
+        inset = PANEL_PAD if width >= 350 else INSET
+        self.control_panel.layout().setContentsMargins(*([inset] * 4))
 
     def report_problem(self, message):
         box = QMessageBox(QMessageBox.Warning, "LocalWhisper", "", QMessageBox.Ok, self)
@@ -241,10 +254,10 @@ class MainWindow(QMainWindow):
     def home(self):
         self.home_page = page = QWidget()
         work = row()
-        work.setContentsMargins(0, 0, 0, 0)
-        work.setSpacing(0)
+        work.setContentsMargins(INSET, INSET, INSET, INSET)
+        work.setSpacing(INSET)
         page.setLayout(work)
-        layout = column(margins=INSET, spacing=SPACE)
+        self.source_layout = layout = column(spacing=SPACE)
         work.addLayout(layout, 1)
         self.drop = DropArea()
         self.drop.files.connect(self.add_files)
@@ -292,12 +305,15 @@ class MainWindow(QMainWindow):
         self.state.setMinimumWidth(0)
         self.state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.percent = label("", "accent")
+        self.percent.hide()
         layout.addLayout(row(self.state, self.percent))
         self.bar = QProgressBar(textVisible=False)
         self.bar.setValue(0)
         layout.addWidget(self.bar)
+        self.bar.hide()
+        self.state.hide()
         self.metrics = label("", "small")
-        self.metrics.setWordWrap(True)
+        self.metrics.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout.addWidget(self.metrics)
         self.metrics.hide()
         self.repeat = button("Повторить", self.retry)
@@ -318,17 +334,18 @@ class MainWindow(QMainWindow):
         self.preset = combo([p[0] for p in PRESETS] + ["Вручную"])
         self.model = combo([key for key in catalog.MODELS if key != "speaker"])
         self.lang = combo([("Русский", "ru"), ("Английский", "en"), ("Автоопределение", None)])
-        inspector = QFrame(objectName="inspector")
-        inspector.setFixedWidth(INSPECTOR)
+        self.control_panel = inspector = QFrame(objectName="inspector")
         work.addWidget(inspector)
-        right = column(inspector, INSET)
-        scroll = QScrollArea()
+        right = column(inspector, PANEL_PAD, PANEL_GAP)
+        self.fit_inspector()
+        scroll = QScrollArea(objectName="controlScroll")
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body = QWidget()
         body.setObjectName("controls")
         scroll.setWidget(body)
         right.addWidget(scroll, 1)
-        params = column(body)
+        self.params = params = column(body, spacing=PANEL_GAP)
         params.addLayout(
             row(
                 label("Распознавание", "section"),
@@ -347,25 +364,31 @@ class MainWindow(QMainWindow):
         self.words = QCheckBox("Временные метки слов")
         params.addWidget(self.diarize)
         params.addWidget(self.words)
-        self.more = button("+  Расширенные параметры", self.toggle_options, "link")
+        self.more = button("Расширенные параметры", self.toggle_options, "link")
+        self.more.setIcon(nav_icon(11, True))
         params.addWidget(self.more)
         self.advanced = QWidget()
         options = column(self.advanced)
         self.compute = combo([("FP16", "float16"), ("INT8_FLOAT16", "int8_float16")])
         self.batch = combo([1, 2, 4, 8, 16, 32])
         self.beam = Number(minimum=1, maximum=20)
-        options.addLayout(field("Вычисления", self.compute))
-        options.addLayout(row(field("Батч", self.batch), field("Beam size", self.beam)))
+        for widget, width in ((self.compute, 144), (self.batch, 58), (self.beam, 56)):
+            widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            widget.setMinimumWidth(width)
+        options.addLayout(
+            row(field("Вычисления", self.compute), field("Батч", self.batch), field("Beam", self.beam))
+        )
         self.vad = QCheckBox("Фильтровать тишину (VAD)")
         self.vad.setChecked(True)
         options.addWidget(self.vad)
         self.advanced.hide()
         params.addWidget(self.advanced)
         params.addWidget(QFrame(objectName="divider"))
+        params.addSpacing(1)
         params.addWidget(label("Сохранение", "section"))
         self.format = combo(["Только в истории", *FORMATS])
         self.output = QLineEdit(placeholderText="Папка для экспорта")
-        self.folder = button("Обзор…", self.choose_output)
+        self.folder = button("Обзор…", self.choose_output, "browse")
         params.addWidget(self.format)
         params.addLayout(row(self.output, self.folder))
         self.format.currentIndexChanged.connect(self.update_output)
@@ -373,6 +396,7 @@ class MainWindow(QMainWindow):
         params.addStretch()
         self.start = button("Расшифровать", self.enqueue, "primary")
         self.start.setEnabled(False)
+        self.start.setToolTip("Добавьте аудио или видео для запуска")
         right.addWidget(self.start)
         self.preset.activated.connect(self.apply_preset)
         for control in (self.model, self.compute, self.batch):
@@ -386,6 +410,9 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.target).parent)))
 
     def refresh_recent(self):
+        empty = not self.selected and self.active != "transcribe" and self.preview.isHidden()
+        self.drop.symbol.setVisible(empty)
+        self.source_layout.setStretch(0, 1 if empty else 0)
         if self.selected or self.active == "transcribe" or not self.preview.isHidden():
             self.recent_box.hide()
             return
@@ -452,7 +479,8 @@ class MainWindow(QMainWindow):
     def toggle_options(self):
         expanded = self.advanced.isHidden()
         self.advanced.setVisible(expanded)
-        self.more.setText(("−" if expanded else "+") + "  Расширенные настройки")
+        self.params.setSpacing(9 if expanded else PANEL_GAP)
+        self.more.setIcon(nav_icon(12 if expanded else 11, self.dark))
 
     def manual(self, *_):
         self.preset.setCurrentIndex(len(PRESETS))
@@ -501,10 +529,14 @@ class MainWindow(QMainWindow):
         self.count.setText(f"Выбрано файлов  ·  {len(paths)}")
         self.files_box.setVisible(bool(paths))
         self.start.setEnabled(bool(paths))
+        self.start.setToolTip("" if paths else "Добавьте аудио или видео для запуска")
         if self.active != "transcribe":
+            self.state.setVisible(bool(paths))
+            self.bar.hide()
             self.state.setText("Готово к запуску" if paths else "Ожидание записи")
             self.bar.setValue(0)
             self.percent.clear()
+            self.percent.hide()
             self.preview.hide()
             self.metrics.hide()
             self.refresh_recent()
@@ -581,6 +613,10 @@ class MainWindow(QMainWindow):
             self.index, self.last_path, settings, output, fmt = self.pending.pop(0)
             self.preview.clear()
             self.preview.show()
+            self.bar.show()
+            self.state.show()
+            self.drop.symbol.hide()
+            self.source_layout.setStretch(0, 0)
             self.recent_box.hide()
             self.metrics.show()
             self.actions.show()
@@ -589,6 +625,7 @@ class MainWindow(QMainWindow):
             self.elapsed_media = self.total = 0
             self.state.setText(Path(self.last_path).name)
             self.percent.setText("0 %")
+            self.percent.show()
             self.bar.setValue(0)
             self.tasks.item(self.index, 2).setText("Подготовка…")
             self.stop.setEnabled(True)
@@ -753,6 +790,9 @@ class MainWindow(QMainWindow):
             index == 2 and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
         )
         theme(dark)
+        self.dark = dark
+        self.drop.set_theme(dark)
+        self.more.setIcon(nav_icon(11 if self.advanced.isHidden() else 12, dark))
         self.collapse.setIcon(nav_icon(7, dark))
         for i, nav in enumerate(self.nav):
             nav.setIcon(nav_icon(i, dark))
@@ -837,10 +877,11 @@ class MainWindow(QMainWindow):
         elapsed = max(monotonic() - self.start_time, 0.001)
         speed = self.elapsed_media / elapsed
         eta = clock((self.total - self.elapsed_media) / speed) if speed else "—"
-        self.metrics.setText(
-            f"{clock(self.elapsed_media)} / {clock(self.total)}    ·    Прошло {clock(elapsed)}"
-            f"    ·    Осталось {eta}    ·    {speed:.2f}×"
-        )
+        media = f"{clock(self.elapsed_media)} / {clock(self.total)}    ·    {speed:.2f}×"
+        times = f"Прошло {clock(elapsed)}    ·    Осталось {eta}"
+        summary = f"{media}    ·    {times}"
+        fits = self.metrics.fontMetrics().horizontalAdvance(summary) <= self.metrics.width()
+        self.metrics.setText(summary if fits else f"{media}\n{times}")
 
     def on_done(self, result, error, cancelled):
         kind = self.active

@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-SPACE, INSET, NAV, RAIL, INSPECTOR, BAR, FOOTER = 8, 16, 186, 52, 318, 48, 30
+SPACE, INSET, NAV, RAIL, INSPECTOR, BAR, FOOTER = 8, 16, 186, 52, 440, 48, 30
+PANEL_PAD, PANEL_GAP, PANEL_RADIUS = 20, 12, 16
 BLUE, GREEN, AMBER, RED = "#3B82F6", "#22C55E", "#F59E0B", "#EF4444"
 
 EXTENSIONS = "mp4 mkv avi mov webm mp3 wav flac m4a ogg aac".split()
@@ -81,6 +82,13 @@ def chevron(widget, painter, x, y, direction=1):
 
 
 class Select(QComboBox):
+    def wheelEvent(self, event):
+        # Scroll the inspector without silently changing a recognition setting.
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
@@ -89,6 +97,12 @@ class Select(QComboBox):
 
 
 class Number(QSpinBox):
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
@@ -134,21 +148,40 @@ class DropArea(QFrame):
         self.setObjectName("drop")
         self.setAcceptDrops(True)
         layout = column(self, INSET, SPACE)
-        symbol = label("")
-        symbol.setPixmap(nav_icon(0, True).pixmap(28, 28, QIcon.Normal, QIcon.On))
-        title = label("Перетащите сюда записи или папку", "section")
-        title.setWordWrap(True)
-        layout.addLayout(row(symbol, title, None))
-        types = label("MP3, WAV, FLAC, M4A, OGG, AAC  ·  MP4, MKV, AVI, MOV, WEBM", "small")
-        types.setWordWrap(True)
-        layout.addWidget(types)
+        layout.addStretch()
+        self.symbol = label("")
+        self.symbol.setPixmap(nav_icon(0, True).pixmap(42, 42, QIcon.Normal, QIcon.On))
+        layout.addWidget(self.symbol, 0, Qt.AlignCenter)
+        title = label("Перетащите записи или папку", "dropTitle")
+        title.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title)
+        self.types = label("", "small")
+        self.types.setAlignment(Qt.AlignCenter)
+        self.types.setMinimumWidth(0)
+        layout.addWidget(self.types)
+        self.pick = button("Выбрать файлы", lambda: self.browse.emit(), "pick")
+        self.directory = button("Добавить папку", lambda: self.folder.emit())
+        layout.addSpacing(4)
         layout.addLayout(
             row(
-                button("Выбрать файлы", lambda: self.browse.emit()),
-                button("Добавить папку", lambda: self.folder.emit()),
+                None,
+                self.pick,
+                self.directory,
                 None,
             )
         )
+        layout.addStretch()
+
+    def set_theme(self, dark):
+        self.pick.setIcon(nav_icon(8, dark))
+        self.directory.setIcon(nav_icon(9, dark))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        audio, video = "MP3, WAV, FLAC, M4A, OGG, AAC", "MP4, MKV, AVI, MOV, WEBM"
+        line = f"{audio}  ·  {video}"
+        fits = self.types.fontMetrics().horizontalAdvance(line) <= self.width() - INSET * 2
+        self.types.setText(line if fits else f"{audio}\n{video}")
 
     def dragEnterEvent(self, event):
         if any(u.isLocalFile() for u in event.mimeData().urls()):
@@ -199,7 +232,25 @@ def nav_icon(index, dark=False):
         def line(*coords):
             p.drawLine(QLineF(*coords))
 
-        if index == 7:
+        if index == 8:
+            line(12, 4, 12, 20)
+            line(4, 12, 20, 12)
+        elif index == 9:
+            line(3, 5, 9, 5)
+            line(9, 5, 12, 8)
+            line(12, 8, 21, 8)
+            line(21, 8, 21, 19)
+            line(21, 19, 3, 19)
+            line(3, 19, 3, 5)
+        elif index == 10:
+            line(5, 12, 19, 12)
+            line(13, 6, 19, 12)
+            line(13, 18, 19, 12)
+        elif index in (11, 12):
+            dy = 3 if index == 11 else -3
+            line(6, 12 - dy, 12, 12 + dy)
+            line(12, 12 + dy, 18, 12 - dy)
+        elif index == 7:
             p.drawRoundedRect(QRectF(2, 4, 20, 16), 2, 2)
             line(9, 4, 9, 20)
             line(5, 8, 6, 8)
@@ -243,10 +294,14 @@ def theme(dark):
         bg, panel, text, muted, line = "#141619", "#1E2126", "#E5E7EB", "#9299A5", "#30343B"
         tint, accent, hot = "#203659", "#88B8FF", "#272C33"
         success, warning, error = GREEN, AMBER, RED
+        inspector, control, edge, caption = "#070809", "#181B20", "#333841", "#B7BFCC"
+        inactive, inactive_text = "#172B4B", "#99B9EC"
     else:
         bg, panel, text, muted, line = "#F6F7F9", "#FFFFFF", "#182235", "#536174", "#D3D9E1"
         tint, accent, hot = "#E1EDFF", "#1C58BA", "#EDF1F6"
         success, warning, error = "#13753D", "#995300", "#BC2828"
+        inspector, control, edge, caption = "#FFFFFF", "#F5F7FA", "#D1D8E1", "#4A5669"
+        inactive, inactive_text = "#E1EBFC", "#5676A6"
     app = QApplication.instance()
     pal = app.palette()
     for role, color in {
@@ -271,7 +326,28 @@ def theme(dark):
     QFrame#sidebar {{background:{panel}; border-right:1px solid {line};}}
     QFrame#header {{background:{panel}; border-bottom:1px solid {line};}}
     QFrame#footer {{background:{panel}; border-top:1px solid {line};}}
-    QFrame#inspector {{background:{panel}; border-left:1px solid {line};}}
+    QFrame#inspector {{background:{inspector};border:1px solid {line}; border-radius:{PANEL_RADIUS}px;}}
+    QWidget#controls, QScrollArea#controlScroll > QWidget > QWidget {{background:{inspector};}}
+    QFrame#inspector QLabel#muted {{font-size:13px; color:{caption};}}
+    QFrame#inspector QLabel#section {{font-size:16px; font-weight:600;}}
+    QFrame#inspector QComboBox,QFrame#inspector QSpinBox,QFrame#inspector QLineEdit {{
+        background:{control};border:1px solid {edge};border-radius:7px;
+        padding:7px 11px;font-size:14px;min-height:21px;}}
+    QFrame#inspector QComboBox:hover, QFrame#inspector QSpinBox:hover, QFrame#inspector QLineEdit:hover
+        {{border-color:{muted};}}
+    QFrame#inspector QComboBox:focus, QFrame#inspector QSpinBox:focus, QFrame#inspector QLineEdit:focus
+        {{border-color:{BLUE};}}
+    QFrame#inspector QCheckBox {{min-height:21px;spacing:9px;}}
+    QFrame#inspector QPushButton#primary {{min-height:28px; font-size:15px;border-radius:8px;}}
+    QFrame#inspector QPushButton#primary:disabled {{background:{inactive};color:{inactive_text};border-color:{inactive};}}
+    QFrame#inspector QPushButton#browse {{min-height:27px; border-radius:7px;}}
+    QFrame#inspector QPushButton#link {{font-weight:600;}}
+    QFrame#inspector QLineEdit:disabled {{color:{muted};background:{inspector};}}
+    QScrollBar:vertical {{background:transparent;width:12px;margin:0;}}
+    QScrollBar::handle:vertical {{background:{edge};border-radius:3px;min-height:26px;margin-left:5px;}}
+    QScrollBar::handle:vertical:hover {{background:{muted};}}
+    QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
+    QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {{background:transparent;}}
     QFrame#divider {{background:{line};max-height:1px;min-height:1px;}}
     QLabel#title {{font-size:16px; font-weight:600;}}
     QLabel#brand {{font-size:16px; font-weight:700;}}
@@ -281,10 +357,14 @@ def theme(dark):
     QLabel#error {{color:{error};}}
     QLabel#warning {{color:{warning};}}
     QLabel#accent {{color:{accent}; font-weight:600;}}
-    QFrame#drop {{border:1px dashed {muted}; border-radius:4px; background:{panel};}}
+    QLabel#dropTitle {{font-size:16px;font-weight:600;}}
+    QFrame#drop {{border:1px dashed {muted}; border-radius:12px; background:{panel};}}
+    QFrame#drop QPushButton {{border-radius:6px;min-height:23px;padding:5px 10px;}}
+    QFrame#drop QPushButton#pick {{background:{tint};color:{accent};border-color:{tint};}}
+    QFrame#drop QPushButton#pick:hover {{border-color:{accent};}}
     QFrame#drop[over="true"] {{border:1px dashed {BLUE}; background:{tint};}}
     QPushButton,QComboBox,QLineEdit,QSpinBox,QDoubleSpinBox {{min-height:20px; background:{panel};
-        border:1px solid {line};border-radius:4px;padding:4px 9px;}}
+        border:1px solid {line};border-radius:6px;padding:4px 9px;}}
     QPushButton {{font-weight:600;}}
     QPushButton:hover,QComboBox:hover {{background:{hot};border-color:{muted};}}
     QComboBox::drop-down {{width:24px;border:none;}}
@@ -300,7 +380,7 @@ def theme(dark):
     QLineEdit:focus,QSpinBox:focus,QComboBox:focus,QPushButton:focus {{border-color:{BLUE};}}
     QCheckBox {{spacing:7px;}}
     QCheckBox::indicator:unchecked {{border:1px solid {muted};border-radius:2px;width:12px;height:12px;}}
-    QTableView,QPlainTextEdit,QListWidget {{background:{panel}; border:1px solid {line}; border-radius:4px;
+    QTableView,QPlainTextEdit,QListWidget {{background:{panel}; border:1px solid {line}; border-radius:7px;
         selection-background-color:{tint};selection-color:{accent};}}
     QTableView::item {{border-bottom:1px solid {line};padding:3px 8px;}}
     QListWidget::item {{padding:5px 8px;}}

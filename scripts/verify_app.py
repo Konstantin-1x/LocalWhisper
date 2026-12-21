@@ -98,7 +98,13 @@ def verify(w):
                 offline_guard=True,
             )
             save()
-        sizes = [(1280, 720), (1920, 1080), (2560, 1440)] if "--screens" in sys.argv else [(1280, 720)]
+        if "--report" in sys.argv:
+            w.bench.restore_report(Path(sys.argv[sys.argv.index("--report") + 1]))
+        sizes = (
+            [(1084, 790), (1280, 720), (1920, 1080), (2560, 1440)]
+            if "--screens" in sys.argv
+            else [(1280, 720)]
+        )
         for width, height in sizes:
             w.resize(width, height)
             for page, name in enumerate(
