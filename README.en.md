@@ -16,6 +16,10 @@ Drop a file, select options and click «Расшифровать». Open the res
 
 If CUDA is missing, check your driver and restore the full installation. Whisper does not silently switch to CPU. Reduce batch size or choose INT8_FLOAT16 when VRAM is limited. Failed downloads can resume if the server supports ranges. Check logs/desktop.log for errors.
 
+## Model updates and benchmarks
+
+Select «Проверить обновления» to check the six supported repositories or enable «Проверять раз в сутки» for daily metadata checks while running. Automatic checks are off by default. Downloading weights requires approval. Verified revisions can be rolled back offline. Open a previous results.json from the Benchmark screen to inspect measurements and apply the recommendation.
+
 ## Validation and development
 
 On 144.8 seconds of synthesized Russian speech, large-v3 FP16 at batch 8, beam 5 achieved 56.53× real time. Turbo INT8_FLOAT16 at batch 8, beam 1 achieved 143.38×. These single-run measurements are not predictions for natural conversations. Speaker overlap, unusual codecs and cuts between long audio windows can affect output.

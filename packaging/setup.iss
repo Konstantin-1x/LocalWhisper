@@ -1,8 +1,8 @@
 [Setup]
 AppId=LocalWhisper.Desktop.x64
 AppName=LocalWhisper
-AppVersion=0.9.0-rc.1
-VersionInfoVersion=0.9.0.1
+AppVersion=0.9.0-rc.2
+VersionInfoVersion=0.9.0.2
 AppPublisher=Konstantin-1x
 AppPublisherURL=https://github.com/Konstantin-1x/LocalWhisper
 DefaultDirName={localappdata}\Programs\LocalWhisper
