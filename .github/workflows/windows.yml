@@ -13,21 +13,33 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python scripts/repo_guard.py --history
-      - run: python -m pip install -r requirements-build.txt
+      - name: Install test dependencies without GPU-only runtimes
+        run: |
+          Get-Content requirements.txt | Where-Object { $_ -notmatch '^nvidia-.*-cu12==' } | Set-Content ci-requirements.txt
+          python -m pip install -r ci-requirements.txt sherpa-onnx==2.0.4 ruff==0.17.8
       - run: python -m pip check
       - run: ruff check .
       - run: ruff format --check .
-      - run: python -m pytest -q
+      - run: python -X utf8 -m pytest -q --junitxml=checks.xml
         env:
           LOCALWHISPER_HOME: ${{ runner.temp }}\lw-tests
+      - name: Annotate failed tests
+        if: failure() && hashFiles('checks.xml') != ''
+        run: |
+          [xml]$report = Get-Content -Raw -Encoding utf8 checks.xml
+          foreach ($case in $report.SelectNodes('//testcase[failure or error]')) {
+            $details = $case.SelectSingleNode('failure|error').InnerText
+            $summary = (($details -split "`n" | Select-Object -Last 12) -join ' ') -replace '%','%25'
+            Write-Output "::error title=$($case.name)::$summary"
+          }
   release:
     needs: check
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
@@ -35,10 +47,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-build.txt
