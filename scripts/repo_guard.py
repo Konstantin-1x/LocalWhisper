@@ -82,7 +82,7 @@ def check():
                 continue
             data = git("cat-file", "blob", oid)
             if re.search(
-                rb"(?:gh[pousr]_[A-Za-z0-9_]{24,}|github_pat_[\w]{20,}|hf_\w{20,}|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)",
+                rb"(?:gh[pousr]_[A-Za-z0-9_]{24,}|github_pat_[\w]{20,}|hf_[a-zA-Z0-9]{20,}|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+)",
                 data,
                 re.I,
             ):
