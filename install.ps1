@@ -1,4 +1,4 @@
-param([switch]$Diarization, [switch]$Both, [switch]$Offline)
+param([switch]$Diarization, [switch]$Both, [switch]$Offline, [switch]$CheckGPU)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 New-Item -ItemType Directory -Force data | Out-Null
@@ -30,6 +30,7 @@ try {
         }
         Assert-ExitCode
     }
+    if (-not ($CheckGPU -or $Both -or $Offline)) { return }
     if (-not (Test-Path data\sample.wav)) { & .\scripts\sample.ps1 }
     $flags = @()
     if ($Both) { $flags += '--both' }
