@@ -1,0 +1,17 @@
+# Windows x64, CPython 3.12
+faster-whisper==1.2.1
+ctranslate2==4.9.4
+av==19.1.0
+numpy==2.5.5
+onnxruntime==1.32.0
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cuda-runtime-cu12==12.9.79
+nvidia-cuda-nvrtc-cu12==12.9.86
+nvidia-cudnn-cu12==9.29.0.40
+nvidia-ml-py==13.620.70
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+python-docx==1.2.0
+rapidfuzz==4.0.1
+requests==2.34.2
+pytest==9.2.0

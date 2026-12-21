@@ -1,0 +1,161 @@
+"""Optional local speaker segmentation and clustering, independent of CUDA ASR."""
+from hashlib import file_digest, sha256
+from importlib.util import find_spec
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory, TemporaryFile
+from types import SimpleNamespace
+from urllib.request import urlopen
+
+from src.core import DATA, Cancelled
+
+ROOT = DATA / "models" / "speaker"
+BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+SEGMENTER = "sherpa-onnx-pyannote-segmentation-3-0"
+EMBEDDER = "nemo_en_titanet_small.onnx"
+SEGMENTER_SHA256 = "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"
+ASSETS = (
+    (f"speaker-segmentation-models/{SEGMENTER}.tar.bz2", 6_958_444,
+     "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"),
+    (f"speaker-recongition-models/{EMBEDDER}", 40_257_283,
+     "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"),
+)
+
+
+def installed():
+    return find_spec("sherpa_onnx") is not None and all(
+        (ROOT / name).is_file() and (ROOT / name).stat().st_size == size
+        for name, size in (("model.onnx", 5_992_913), (EMBEDDER, ASSETS[1][1]))
+    )
+
+
+def _valid():
+    if not installed():
+        return False
+    for name, digest in (("model.onnx", SEGMENTER_SHA256), (EMBEDDER, ASSETS[1][2])):
+        with (ROOT / name).open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != digest:
+                return False
+    return True
+
+
+def _check(cancel):
+    if cancel.is_set():
+        raise Cancelled()
+
+
+def download(progress, cancel):
+    _check(cancel)
+    if find_spec("sherpa_onnx") is None:
+        raise RuntimeError("Сначала установите компонент диаризации: .\\install.ps1 -Diarization")
+    ROOT.mkdir(parents=True, exist_ok=True)
+    total = sum(size for _, size, _ in ASSETS)
+    if _valid():
+        progress(total, total)
+        return
+    done = 0
+    with TemporaryDirectory(dir=ROOT) as work:
+        stage = Path(work)
+        for asset, size, digest in ASSETS:
+            _check(cancel)
+            target = stage / Path(asset).name
+            check = sha256()
+            with urlopen(BASE + asset, timeout=45) as response, target.open("wb") as out:
+                while block := response.read(256 * 1024):
+                    _check(cancel)
+                    check.update(block)
+                    out.write(block)
+                    done += len(block)
+                    progress(done, total)
+            if target.stat().st_size != size or check.hexdigest() != digest:
+                raise ValueError(f"Контрольная сумма не совпала: {target.name}")
+        with tarfile.open(stage / f"{SEGMENTER}.tar.bz2", "r:bz2") as archive:
+            for name in ("LICENSE", "model.onnx"):
+                with archive.extractfile(f"{SEGMENTER}/{name}") as file:
+                    (stage / name).write_bytes(file.read())
+        _check(cancel)
+        for name in ("LICENSE", "model.onnx", EMBEDDER):
+            (stage / name).replace(ROOT / name)
+
+
+def _label(segments, turns):
+    """Split only on recognized word boundaries. Preserve original ASR text."""
+    if not turns:
+        raise RuntimeError("Диаризация не обнаружила голоса. Повторите без разделения.")
+    names = {}
+    pos = 0
+
+    def speaker(start, end):
+        nonlocal pos
+        while pos + 1 < len(turns) and turns[pos].end < start:
+            pos += 1
+        best, score = None, float("-inf")
+        for index in range(max(0, pos - 1), len(turns)):
+            t = turns[index]
+            overlap = min(t.end, end) - max(t.start, start)
+            if overlap > score:
+                score, best = overlap, t.speaker
+            if t.start > end:
+                break
+        return names.setdefault(best, f"Спикер {len(names) + 1}")
+
+    labeled = []
+    for seg in segments:
+        words = seg.get("words") or []
+        text = "".join(w.get("word", "") for w in words)
+        if not words or text.strip() != seg["text"].strip():
+            labeled.append({**seg, "speaker": speaker(seg["start"], seg["end"])})
+            continue
+        groups = []
+        for word in words:
+            name = speaker(word["start"], word["end"])
+            if not groups or groups[-1][0] != name:
+                groups.append((name, []))
+            groups[-1][1].append(word)
+        for name, group in groups:
+            labeled.append({**seg, "speaker": name, "words": group,
+                            "start": group[0]["start"], "end": group[-1]["end"],
+                            "text": "".join(w["word"] for w in group).strip()})
+    segments[:] = labeled
+
+
+def assign(path: str, segments: list, cancel, audio=None):
+    if not segments:
+        return
+    _check(cancel)
+    if not installed():
+        raise RuntimeError("Скачайте модель для диаризации в разделе «Модели».")
+    # Native clustering can hold the GIL for seconds. Run it in a child with
+    # a delete-on-close PCM file as stdin and no access to the transcript.
+    args = ["--diarize-pcm"] if getattr(sys, "frozen", False) else ["-m", "src.diarization"]
+    with TemporaryFile(dir=DATA) as pcm:
+        if audio is not None:
+            pcm.write(audio)
+        else:
+            from src.audio import windows
+            for _, chunk, _ in windows(path, cancel):
+                pcm.write(chunk)
+        pcm.seek(0)
+        _check(cancel)
+        with subprocess.Popen(
+            [sys.executable, *args], stdin=pcm, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, cwd=DATA.parent,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as worker:
+            while True:
+                try:
+                    raw, errors = worker.communicate(timeout=0.15)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel.is_set():
+                        worker.kill()
+                        worker.communicate()
+                        raise Cancelled()
+            if worker.returncode != 0:
+                reason = errors.decode("utf-8", "replace")[-500:]
+                raise RuntimeError(f"Ошибка диаризации ({worker.returncode}): {reason}")
+    _check(cancel)
+    _label(segments, json.loads(raw, object_hook=lambda values: SimpleNamespace(**values)))

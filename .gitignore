@@ -1,0 +1,11 @@
+.venv/
+.cache/
+.bench-test/
+__pycache__/
+.pytest_cache/
+data/
+*.pyc
+*-meta.json
+build/
+dist/
+*.log
