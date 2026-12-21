@@ -3,70 +3,84 @@ from threading import Event
 from unittest.mock import Mock
 
 import pytest
-from src import transcription as tr
-from src.core import Settings, Cancelled
-from src.audio import windows, RATE
+
 from src import models
+from src import transcription as tr
+from src.audio import RATE, windows
+from src.core import Cancelled, Settings
 
 
 def test_oom(monkeypatch):
     engine = tr.Engine()
-    monkeypatch.setattr(tr,'windows',lambda *_: iter([(0,range(RATE),1)]))
+    monkeypatch.setattr(tr, "windows", lambda *_: iter([(0, range(RATE), 1)]))
     engine.load = Mock()
     engine.release = Mock()
-    engine._infer = Mock(side_effect=[RuntimeError('CUDA out of memory'),
-                                     RuntimeError('CUBLAS_STATUS_ALLOC_FAILED'),([], 'ru')])
+    engine._infer = Mock(
+        side_effect=[
+            RuntimeError("CUDA out of memory"),
+            RuntimeError("CUBLAS_STATUS_ALLOC_FAILED"),
+            ([], "ru"),
+        ]
+    )
     cfg = Settings(batch=8)
-    assert engine.run('x', cfg, Mock(), Event())['batch'] == 2
-    assert [c.args[0].batch for c in engine.load.call_args_list] == [8,4,2]
+    assert engine.run("x", cfg, Mock(), Event())["batch"] == 2
+    assert [c.args[0].batch for c in engine.load.call_args_list] == [8, 4, 2]
     assert cfg.batch == 8
     assert engine.release.call_count == 2
 
 
-@pytest.mark.parametrize('error,retry,batch',[('CUDA out of memory', False, 4),
-                                             ('CUDA out of memory', True, 1),
-                                             ('driver error', True, 8)])
-def test_no_cpu_fallback(monkeypatch,error,retry,batch):
+@pytest.mark.parametrize(
+    "error,retry,batch",
+    [("CUDA out of memory", False, 4), ("CUDA out of memory", True, 1), ("driver error", True, 8)],
+)
+def test_no_cpu_fallback(monkeypatch, error, retry, batch):
     engine = tr.Engine()
-    monkeypatch.setattr(tr,'windows',lambda *_: iter([(0, range(RATE), 1)]))
+    monkeypatch.setattr(tr, "windows", lambda *_: iter([(0, range(RATE), 1)]))
     engine.load = Mock()
     engine._infer = Mock(side_effect=RuntimeError(error))
-    with pytest.raises(RuntimeError,match=error):
-        engine.run('x', Settings(batch=batch), Mock(), Event(), retry=retry)
+    with pytest.raises(RuntimeError, match=error):
+        engine.run("x", Settings(batch=batch), Mock(), Event(), retry=retry)
     engine.load.assert_called_once()
 
 
 def test_stream(tmp_path):
-    path = tmp_path/'запись.wav'
-    with wave.open(str(path),'wb') as wav:
-        wav.setparams((1,2,RATE,0,'NONE',''))
-        wav.writeframes(b'\0\0'*RATE*25)
-    chunks = list(windows(path,Event(),seconds=10))
-    assert len(chunks)>1
-    assert sum(len(samples) for _,samples,_ in chunks)==RATE*25
-    assert chunks[-1][0]+len(chunks[-1][1])/RATE==25
+    path = tmp_path / "запись.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, RATE, 0, "NONE", ""))
+        wav.writeframes(b"\0\0" * RATE * 25)
+    chunks = list(windows(path, Event(), seconds=10))
+    assert len(chunks) > 1
+    assert sum(len(samples) for _, samples, _ in chunks) == RATE * 25
+    assert chunks[-1][0] + len(chunks[-1][1]) / RATE == 25
     event = Event()
     event.set()
     with pytest.raises(Cancelled):
-        list(windows(path,event))
+        list(windows(path, event))
     with pytest.raises(Cancelled):
-        tr.Engine().run(str(path),Settings(),Mock(),event)
+        tr.Engine().run(str(path), Settings(), Mock(), event)
 
 
-def test_model_resume(monkeypatch,tmp_path):
-    import requests
+def test_model_resume(monkeypatch, tmp_path):
     import hashlib
-    monkeypatch.setattr(models,'DATA',tmp_path)
-    monkeypatch.setitem(models.INDEX,'small',dict(repo='local',revision='test',
-        files={'x':[4,hashlib.sha256(b'abcd').hexdigest()]}))
-    path = models.folder('small')
+
+    import requests
+
+    monkeypatch.setattr(models, "model_root", lambda: tmp_path)
+    monkeypatch.setitem(
+        models.INDEX,
+        "small",
+        dict(repo="local", revision="test", files={"x": [4, hashlib.sha256(b"abcd").hexdigest()]}),
+    )
+    path = models.folder("small")
     path.mkdir(parents=True)
-    (path/'x.part').write_bytes(b'ab')
-    response = Mock(status_code=206)
-    response.iter_content.return_value = [b'cd']
-    request = Mock(return_value=Mock(__enter__=Mock(return_value=response),__exit__=Mock(return_value=False)))
-    monkeypatch.setattr(requests,'get',request)
-    models.download('small',Mock(),Event())
-    models.download('small',Mock(),Event())
-    assert request.call_count==1 and request.call_args.kwargs['headers']=={'Range':'bytes=2-'}
-    assert (path/'x').read_bytes()==b'abcd'
+    (path / "x.part").write_bytes(b"ab")
+    response = Mock(status_code=206, headers={"Content-Range": "bytes 2-3/4"})
+    response.iter_content.return_value = [b"cd"]
+    request = Mock(
+        return_value=Mock(__enter__=Mock(return_value=response), __exit__=Mock(return_value=False))
+    )
+    monkeypatch.setattr(requests, "get", request)
+    models.download("small", Mock(), Event())
+    models.download("small", Mock(), Event())
+    assert request.call_count == 1 and request.call_args.kwargs["headers"] == {"Range": "bytes=2-"}
+    assert (path / "x").read_bytes() == b"abcd"

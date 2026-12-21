@@ -26,6 +26,7 @@ def snapshot() -> dict:
     data = dict(name=None, util=None, temp=None, used=None, total=None)
     try:
         import pynvml as nv
+
         device = _handle(nv)
     except (ImportError, OSError):
         return data
@@ -50,4 +51,30 @@ def snapshot() -> dict:
         data["temp"] = nv.nvmlDeviceGetTemperature(device, nv.NVML_TEMPERATURE_GPU)
     except nv.NVMLError:
         pass
+    return data
+
+
+def runtime():
+    """Probe the exact runtime used by the worker, without loading any weights."""
+    data = dict(snapshot(), cuda=False, error="", compute=[])
+    try:
+        import ctypes
+        import os
+
+        import ctranslate2 as ct
+
+        if not ct.get_cuda_device_count():
+            raise RuntimeError("Нет доступного устройства CUDA. Проверьте драйвер NVIDIA.")
+        if os.name == "nt":
+            for name in ("cudart64_12.dll", "cublas64_12.dll", "cudnn64_9.dll"):
+                try:
+                    ctypes.WinDLL(name)
+                except OSError as exc:
+                    raise RuntimeError(f"{name}: {exc}") from exc
+        data["compute"] = sorted(ct.get_supported_compute_types("cuda", 0))
+        if "float16" not in data["compute"]:
+            raise RuntimeError("Устройство не поддерживает FP16")
+        data["cuda"] = True
+    except Exception as exc:
+        data["error"] = str(exc)
     return data

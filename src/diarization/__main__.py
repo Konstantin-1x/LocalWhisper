@@ -1,39 +1,57 @@
-"""Run the native local diarizer against the seekable PCM handle on stdin."""
+"""Run a private PCM job created by the parent, including in windowed builds."""
+
 import json
 import mmap
-import os
 import sys
+from pathlib import Path
 
-from src.diarization import ROOT, EMBEDDER
+from src.diarization import EMBEDDER, speaker_root
 
 
-def main():
+def process(work):
     import numpy as np
     import sherpa_onnx as so
 
-    sys.stderr.reconfigure(encoding="utf-8")
     cfg = so.OfflineSpeakerDiarizationConfig(
         segmentation=so.OfflineSpeakerSegmentationModelConfig(
             pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(
-                model=str(ROOT / "model.onnx")
-            ), num_threads=2, provider="cpu",
+                model=str(speaker_root() / "model.onnx")
+            ),
+            num_threads=2,
+            provider="cpu",
         ),
         embedding=so.SpeakerEmbeddingExtractorConfig(
-            model=str(ROOT / EMBEDDER), num_threads=2, provider="cpu",
+            model=str(speaker_root() / EMBEDDER),
+            num_threads=2,
+            provider="cpu",
         ),
         clustering=so.FastClusteringConfig(num_clusters=-1, threshold=0.5),
-        min_duration_on=0.3, min_duration_off=0.5,
+        min_duration_on=0.3,
+        min_duration_off=0.5,
     )
     if not cfg.validate():
         raise RuntimeError("Проверьте файлы модели диаризации.")
     engine = so.OfflineSpeakerDiarization(cfg)
-    # Windows mmap treats descriptor 0 as an anonymous mapping.
-    with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as handle, \
-            mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+    with (
+        (work / "audio.pcm").open("rb") as handle,
+        mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mapped,
+    ):
         result = engine.process(np.frombuffer(mapped, dtype=np.float32))
-    turns = [dict(start=t.start, end=t.end, speaker=t.speaker)
-             for t in result.sort_by_start_time()]
-    json.dump(turns, sys.stdout)
+    turns = [dict(start=t.start, end=t.end, speaker=t.speaker) for t in result.sort_by_start_time()]
+    (work / "result.json").write_text(json.dumps(turns), "utf8")
+
+
+def main():
+    from src.core import TEMP
+
+    work = Path(sys.argv[-1]).resolve(strict=True)
+    if work.parent != TEMP.resolve() or not (work / "audio.pcm").is_file():
+        raise ValueError("Invalid PCM job")
+    try:
+        process(work)
+    except Exception as exc:
+        (work / "error.txt").write_text(str(exc), "utf8")
+        raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":

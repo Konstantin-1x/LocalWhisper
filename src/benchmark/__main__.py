@@ -1,6 +1,6 @@
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 from threading import Event
 
 from . import run
@@ -23,14 +23,23 @@ def main():
 
     def progress(n, total, row):
         outcome = row["error"] or f"{row['speed']:.2f}x · {row['peak_mb']} MiB"
-        print(f"{n}/{total} {row['model']} {row['compute']} "
-              f"beam={row['beam']} batch={row['batch']} {outcome}", flush=True)
+        print(
+            f"{n}/{total} {row['model']} {row['compute']} "
+            f"beam={row['beam']} batch={row['batch']} {outcome}",
+            flush=True,
+        )
 
     reference = args.reference.read_text(encoding="utf-8-sig") if args.reference else ""
-    report = run(str(args.media.resolve()), reference, progress, Event(),
-                 language=None if args.language == "auto" else args.language,
-                 vad=not args.no_vad, words=args.words,
-                 warmup=str(args.warmup.resolve()) if args.warmup else None)
+    report = run(
+        str(args.media.resolve()),
+        reference,
+        progress,
+        Event(),
+        language=None if args.language == "auto" else args.language,
+        vad=not args.no_vad,
+        words=args.words,
+        warmup=str(args.warmup.resolve()) if args.warmup else None,
+    )
     print(report["directory"], report["recommendation"], sep="\n")
     return 0 if any(not r["error"] and r["segments"] for r in report["rows"]) else 1
 

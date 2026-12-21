@@ -1,18 +1,18 @@
 """Local CUDA benchmarks. Reports never include audio, reference or transcript."""
 
 import csv
+import json
+import re
+import unicodedata
 from dataclasses import replace
 from datetime import datetime
-import json
 from pathlib import Path
-import re
 from threading import Event, Thread
 from time import perf_counter
-import unicodedata
 
 from rapidfuzz.distance import Levenshtein
 
-from src.core import Cancelled, DATA, Settings
+from src.core import DATA, Cancelled, Settings
 from src.gpu import snapshot
 
 MODELS = ("large-v3", "large-v3-turbo")
@@ -69,8 +69,12 @@ class Sampler:
         self._sample()
 
     def readings(self):
-        return dict(peak_mb=self.peak_mb, peak_gpu=self.peak_gpu, samples=self.count,
-                    avg_gpu=round(self.total / self.count, 2) if self.count else None)
+        return dict(
+            peak_mb=self.peak_mb,
+            peak_gpu=self.peak_gpu,
+            samples=self.count,
+            avg_gpu=round(self.total / self.count, 2) if self.count else None,
+        )
 
 
 def best(rows):
@@ -83,26 +87,28 @@ def best(rows):
         quality = min((r["wer"], r["cer"]) for r in scored)
         valid = [r for r in scored if (r["wer"], r["cer"]) == quality]
     limit = max(r["speed"] for r in valid) * 0.97
-    return min((r for r in valid if r["speed"] >= limit),
-               key=lambda r: (r["batch"], r["peak_mb"] or float("inf"), -r["speed"]))
+    return min(
+        (r for r in valid if r["speed"] >= limit),
+        key=lambda r: (r["batch"], r["peak_mb"] or float("inf"), -r["speed"]),
+    )
 
 
 def recommendation(rows):
     r = best(rows)
     if not r:
         return "Нет успешных замеров с распознанной речью."
-    quality = ("качество не оценено" if r["wer"] is None
-               else f"WER {r['wer']:.2f}%, CER {r['cer']:.2f}%")
-    return (f"На этой записи — {r['model']} · {r['compute']} · batch {r['batch']} · "
-            f"beam {r['beam']} · {r['speed']:.2f}× · {quality}.")
+    quality = "качество не оценено" if r["wer"] is None else f"WER {r['wer']:.2f}%, CER {r['cer']:.2f}%"
+    return (
+        f"На этой записи — {r['model']} · {r['compute']} · batch {r['batch']} · "
+        f"beam {r['beam']} · {r['speed']:.2f}× · {quality}."
+    )
 
 
 def _save(report):
     directory = Path(report["directory"])
     rows = report["rows"]
     tmp = directory / "results.json.tmp"
-    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False),
-                   encoding="utf-8")
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     tmp.replace(directory / "results.json")
     if rows:
         tmp = directory / "results.csv.tmp"
@@ -129,9 +135,15 @@ def _measure(engine, path, settings, reference, cancel, row):
         raise ValueError("Движок изменил запрошенный batch")
     text = " ".join(seg["text"] for seg in result["segments"])
     wer, cer = errors(reference, text)
-    row.update(seconds=elapsed, duration=duration, rtf=elapsed / duration,
-               speed=duration / elapsed, wer=wer, cer=cer,
-               segments=len(result["segments"]) if text.strip() else 0)
+    row.update(
+        seconds=elapsed,
+        duration=duration,
+        rtf=elapsed / duration,
+        speed=duration / elapsed,
+        wer=wer,
+        cer=cer,
+        segments=len(result["segments"]) if text.strip() else 0,
+    )
 
 
 def _series(engine, path, settings, reference, cancel, warmup):
@@ -145,11 +157,27 @@ def _series(engine, path, settings, reference, cancel, warmup):
             if cancel.is_set():
                 raise Cancelled()
             cfg = replace(settings, beam=beam, batch=batch)
-            row = dict(model=cfg.model, compute=cfg.compute, beam=beam, batch=batch,
-                       language=cfg.language, vad=cfg.vad, words=cfg.words,
-                       seconds=None, duration=None, speed=None, rtf=None, peak_mb=None,
-                       avg_gpu=None, peak_gpu=None, samples=0, wer=None, cer=None,
-                       segments=None, error="")
+            row = dict(
+                model=cfg.model,
+                compute=cfg.compute,
+                beam=beam,
+                batch=batch,
+                language=cfg.language,
+                vad=cfg.vad,
+                words=cfg.words,
+                seconds=None,
+                duration=None,
+                speed=None,
+                rtf=None,
+                peak_mb=None,
+                avg_gpu=None,
+                peak_gpu=None,
+                samples=0,
+                wer=None,
+                cer=None,
+                segments=None,
+                error="",
+            )
             if load_error or oom:
                 row["error"] = load_error or "Пропуск после OOM на меньшем batch"
                 yield row
@@ -158,8 +186,7 @@ def _series(engine, path, settings, reference, cancel, warmup):
                 if not loaded:
                     engine.load(cfg)
                     if warmup:
-                        engine.run(warmup, replace(cfg, batch=1),
-                                   lambda *_: None, cancel, retry=False)
+                        engine.run(warmup, replace(cfg, batch=1), lambda *_: None, cancel, retry=False)
                     loaded = True
                 _measure(engine, path, cfg, reference, cancel, row)
             except Cancelled:
@@ -175,8 +202,9 @@ def _series(engine, path, settings, reference, cancel, warmup):
             yield row
 
 
-def run(path: str, reference: str, progress, cancel, *, language="ru",
-        vad=True, words=False, warmup=None) -> dict:
+def run(
+    path: str, reference: str, progress, cancel, *, language="ru", vad=True, words=False, warmup=None
+) -> dict:
     """Measure each configuration once. Preserve completed rows on interruption."""
     from src.transcription import Engine
 
@@ -184,15 +212,23 @@ def run(path: str, reference: str, progress, cancel, *, language="ru",
     directory.mkdir(parents=True)
     device = snapshot()
     rows = []
-    report = dict(directory=str(directory), gpu=device["name"], total_mb=device["total"],
-                  rows=rows, recommendation="", complete=False, warmup=bool(warmup))
+    report = dict(
+        directory=str(directory),
+        gpu=device["name"],
+        total_mb=device["total"],
+        rows=rows,
+        recommendation="",
+        complete=False,
+        warmup=bool(warmup),
+    )
     total = len(MODELS) * len(COMPUTE) * len(BEAMS) * len(BATCHES)
     engine = Engine()
     try:
         for model in MODELS:
             for compute in COMPUTE:
-                settings = Settings(model=model, compute=compute, language=language,
-                                    vad=vad, words=words)
+                settings = Settings(
+                    model=model, compute=compute, language=language, vad=vad, words=words
+                )
                 for row in _series(engine, path, settings, reference, cancel, warmup):
                     rows.append(row)
                     _save(report)

@@ -1,7 +1,8 @@
 """Local transcript formats with atomic replacement on successful export."""
+
 import csv
-from html import escape
 import json
+from html import escape
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -71,8 +72,9 @@ def _write(path, format_name, segments):
             writer = csv.writer(out)
             writer.writerow(["start", "end", "speaker", "text"])
             for s in segments:
-                writer.writerow([s["start"], s["end"], _csv_text(s.get("speaker") or ""),
-                                 _csv_text(s["text"])])
+                writer.writerow(
+                    [s["start"], s["end"], _csv_text(s.get("speaker") or ""), _csv_text(s["text"])]
+                )
             return
         if ext == "vtt":
             out.write("WEBVTT\n\n")

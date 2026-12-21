@@ -1,9 +1,9 @@
 import csv
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-import unittest
 from unittest.mock import Mock, patch
 
 from src import benchmark as bench
@@ -40,8 +40,11 @@ class BenchmarkTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
         self.enterContext(patch.object(bench, "DATA", self.directory))
-        self.enterContext(patch.object(bench, "snapshot", return_value=dict(
-            util=None, used=None, total=None, name=None)))
+        self.enterContext(
+            patch.object(
+                bench, "snapshot", return_value=dict(util=None, used=None, total=None, name=None)
+            )
+        )
 
     def test_grid_and_oom(self):
         def transcribe(path, settings, progress, cancel, retry):
