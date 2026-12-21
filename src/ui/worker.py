@@ -1,17 +1,25 @@
 """Serialize CUDA, model installs and benchmark runs on a dedicated thread."""
+
+import logging
 from dataclasses import asdict
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Event
 from time import monotonic
 
 from PySide6.QtCore import QThread, Signal
+
+from src import gpu
 from src.core import Cancelled
-from src import models
+from src.exporters import FORMATS, export
+
+from .widgets import EXTENSIONS
 
 
 class Worker(QThread):
     progress = Signal(object)
     done = Signal(object, str, bool)
+    partial = Signal(object)
 
     def __init__(self, history):
         super().__init__()
@@ -23,28 +31,51 @@ class Worker(QThread):
 
     def report(self, *args):
         now = monotonic()
-        if len(args) == 3 or now-self.last > 0.1 or args[0] == args[1]:
+        if len(args) == 3 or now - self.last > 0.1 or args[0] == args[1]:
             self.last = now
             self.progress.emit(args)
 
     def process(self, kind, args):
-        if kind == "download":
-            models.download(args[0], self.report, self.cancel)
-            return
         if kind == "benchmark":
             self.release()
             from src.benchmark import run
+
             path, reference, options = args
             return run(path, reference, self.report, self.cancel, **options)
         if self.engine is None:
             from src.transcription import Engine
+
             self.engine = Engine()
-        path, settings = args
-        data = self.engine.run(path, settings, self.report, self.cancel)
+        path, settings, output, fmt = args
+        data = self.engine.run(path, settings, self.report, self.cancel, partial=self.partial.emit)
         if self.cancel.is_set():
             raise Cancelled()
         key = self.history.save(path, asdict(settings), data)
-        return key, data["batch"], data["duration"]
+        target, warning = "", ""
+        if output:
+            try:
+                destination = Path(output)
+                destination.mkdir(parents=True, exist_ok=True)
+                stem, ext = Path(path).stem, FORMATS[fmt]
+                dest = destination / f"{stem}.{ext}"
+                number = 1
+                while True:
+                    try:
+                        dest.touch(exist_ok=False)
+                        break
+                    except FileExistsError:
+                        number += 1
+                        dest = destination / f"{stem} ({number}).{ext}"
+                try:
+                    export(dest, fmt, data["segments"])
+                except Exception:
+                    dest.unlink(missing_ok=True)
+                    raise
+                target = str(dest)
+            except Exception as exc:
+                logging.exception("Automatic transcript export failed")
+                warning = f"Текст сохранён в истории. Не удалось экспортировать файл. {exc}"
+        return key, data["batch"], data["duration"], target, warning
 
     def release(self):
         if self.engine:
@@ -54,7 +85,7 @@ class Worker(QThread):
     def run(self):
         while True:
             try:
-                kind, args = self.jobs.get(timeout=max(1, self.idle_minutes*60))
+                kind, args = self.jobs.get(timeout=max(1, self.idle_minutes * 60))
             except Empty:
                 self.release()
                 continue
@@ -70,5 +101,58 @@ class Worker(QThread):
             except Cancelled:
                 self.done.emit(None, "", True)
             except Exception as e:
+                logging.exception("Background job %s failed", kind)
                 self.done.emit(None, str(e) or type(e).__name__, self.cancel.is_set())
 
+
+class Inspector(QThread):
+    """Read file headers and detect the CUDA runtime outside the GUI thread."""
+
+    hardware = Signal(object)
+    found = Signal(object)
+    metadata = Signal(str, object, object)
+    failed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.jobs = Queue()
+
+    def stop(self):
+        self.requestInterruption()
+        self.jobs.put(None)
+        self.wait()
+
+    def run(self):
+        try:
+            self.hardware.emit(gpu.runtime())
+        except Exception as exc:
+            self.hardware.emit(dict(cuda=False, error=str(exc)))
+        while not self.isInterruptionRequested():
+            task = self.jobs.get()
+            if task is None:
+                return
+            try:
+                kind, path = task
+                if kind == "folder":
+                    paths = []
+                    for file in Path(path).rglob("*"):
+                        if self.isInterruptionRequested():
+                            return
+                        if file.suffix.lower()[1:] in EXTENSIONS and file.is_file():
+                            paths.append(str(file))
+                    if paths:
+                        self.found.emit(sorted(paths))
+                    else:
+                        self.failed.emit("В папке нет поддерживаемых записей")
+                else:
+                    size = Path(path).stat().st_size
+                    try:
+                        import av
+
+                        with av.open(path, options={"protocol_whitelist": "file"}) as file:
+                            duration = file.duration / av.time_base if file.duration else None
+                    except Exception:
+                        duration = None
+                    self.metadata.emit(path, size, duration)
+            except OSError as exc:
+                self.failed.emit(str(exc))

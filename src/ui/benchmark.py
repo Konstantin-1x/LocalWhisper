@@ -1,11 +1,19 @@
-from pathlib import Path
 from collections import defaultdict
-from PySide6.QtCore import Qt, QRectF, QPointF, QUrl
-from PySide6.QtGui import QDesktopServices, QPainter, QColor, QPen
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
-    QWidget, QFileDialog, QLineEdit, QTableWidgetItem, QMessageBox, QToolTip, QCheckBox,
+    QCheckBox,
+    QFileDialog,
+    QLineEdit,
+    QMessageBox,
+    QTableWidgetItem,
+    QToolTip,
+    QWidget,
 )
-from .widgets import MEDIA, button, label, column, row, table, combo
+
+from .widgets import MEDIA, button, column, combo, label, row, table
 
 
 class Graph(QWidget):
@@ -19,7 +27,7 @@ class Graph(QWidget):
 
     def mouseMoveEvent(self, event):
         for pt, text in self.points:
-            if (event.position()-pt).manhattanLength() < 10:
+            if (event.position() - pt).manhattanLength() < 10:
                 QToolTip.showText(event.globalPosition().toPoint(), text, self)
                 return
         QToolTip.hideText()
@@ -37,21 +45,25 @@ class Graph(QWidget):
             p.drawText(self.rect(), Qt.AlignCenter, "Нет измерений")
             p.end()
             return
-        w, h = self.width()-76, self.height()-57
+        w, h = self.width() - 76, self.height() - 57
         y_max = max(r["speed"] for r in rows)
         x_max = max(r[self.axis] for r in rows)
         for i in range(3):
-            y = 30 + h*(1-i/2)
+            y = 30 + h * (1 - i / 2)
             p.setPen(ink)
-            p.drawText(QRectF(0, y-12, 41, 24), Qt.AlignVCenter | Qt.AlignRight, f"{i*y_max/2:.1f}")
+            p.drawText(
+                QRectF(0, y - 12, 41, 24), Qt.AlignVCenter | Qt.AlignRight, f"{i * y_max / 2:.1f}"
+            )
             p.setPen(self.palette().mid().color())
-            p.drawLine(47, int(y), w+47, int(y))
+            p.drawLine(47, int(y), w + 47, int(y))
         sizes = (1, 2, 4, 8, 16, 32)
+
         def x(value):
-            return 47 + w * (sizes.index(value)/5 if batch else value/x_max)
+            return 47 + w * (sizes.index(value) / 5 if batch else value / x_max)
+
         p.setPen(ink)
-        for n in sizes if batch else [0, x_max/2, x_max]:
-            p.drawText(QRectF(x(n)-30, h+32, 60, 24), Qt.AlignCenter, f"{n:.0f}")
+        for n in sizes if batch else [0, x_max / 2, x_max]:
+            p.drawText(QRectF(x(n) - 30, h + 32, 60, 24), Qt.AlignCenter, f"{n:.0f}")
         groups = defaultdict(list)
         for r in rows:
             groups[r["model"], r["compute"], r["beam"]].append(r)
@@ -60,13 +72,15 @@ class Graph(QWidget):
             p.setPen(QPen(color, 1.7, Qt.DotLine if "int8" in compute else Qt.SolidLine))
             prev = None
             for r in sorted(items, key=lambda a: a["batch"]):
-                pt = QPointF(x(r[self.axis]), 30 + h*(1-r["speed"]/y_max))
+                pt = QPointF(x(r[self.axis]), 30 + h * (1 - r["speed"] / y_max))
                 if prev and batch:
                     p.drawLine(prev, pt)
                 p.setBrush(color)
                 p.drawEllipse(pt, 3, 3)
                 prev = pt
-                self.points.append((pt, f"{model} · {compute} · beam {beam} · batch {r['batch']} · {r['speed']:.2f}×"))
+                self.points.append(
+                    (pt, f"{model} · {compute} · beam {beam} · batch {r['batch']} · {r['speed']:.2f}×")
+                )
         p.end()
 
 
@@ -87,7 +101,9 @@ class Benchmark(QWidget):
         self.start = button("Начать тест", self.run, "primary")
         self.stop = button("Остановить", cancel)
         self.stop.setEnabled(False)
-        self.folder = button("CSV и JSON ↗", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.directory)))
+        self.folder = button(
+            "CSV и JSON ↗", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.directory))
+        )
         self.folder.hide()
         self.note = label("Потребуются обе модели large-v3 и large-v3-turbo.", "muted")
         self.note.setWordWrap(True)
@@ -95,11 +111,34 @@ class Benchmark(QWidget):
         self.rows = []
         self.charts = [Graph("batch"), Graph("peak_mb")]
         layout.addLayout(row(*self.charts))
-        layout.addWidget(label("Зелёный — large-v3     Синий — turbo     Пунктир — INT8_FLOAT16     Сплошная — FP16", "small"))
-        self.table = table(["Модель", "Тип", "Батч", "Beam", "×", "RTF", "Сек.", "МиБ", "GPU %", "Пик %", "WER %", "CER %", "Ошибка"])
+        layout.addWidget(
+            label(
+                "Зелёный — large-v3     Синий — turbo     Пунктир — INT8_FLOAT16     Сплошная — FP16",
+                "small",
+            )
+        )
+        self.table = table(
+            [
+                "Модель",
+                "Тип",
+                "Батч",
+                "Beam",
+                "×",
+                "RTF",
+                "Сек.",
+                "МиБ",
+                "GPU %",
+                "Пик %",
+                "WER %",
+                "CER %",
+                "Ошибка",
+            ]
+        )
         self.table.horizontalHeader().setMinimumSectionSize(54)
         self.table.setMinimumHeight(130)
-        self.table.horizontalHeader().setSectionResizeMode(0, self.table.horizontalHeader().ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(
+            0, self.table.horizontalHeader().ResizeMode.ResizeToContents
+        )
         layout.addWidget(self.table, 1)
         self.result = label("", "accent")
         self.result.setWordWrap(True)
@@ -117,8 +156,11 @@ class Benchmark(QWidget):
             if not Path(self.media.text()).is_file():
                 raise ValueError("Выберите существующую запись.")
             ref = Path(self.ref.text()).read_text(encoding="utf-8-sig") if self.ref.text() else ""
-            options = dict(language=self.language.currentData(), vad=self.vad.isChecked(),
-                           words=self.words.isChecked())
+            options = dict(
+                language=self.language.currentData(),
+                vad=self.vad.isChecked(),
+                words=self.words.isChecked(),
+            )
             if self.launch(self.media.text(), ref, options):
                 self.rows.clear()
                 self.table.setRowCount(0)
@@ -139,9 +181,19 @@ class Benchmark(QWidget):
         self.rows.append(data)
         i = self.table.rowCount()
         self.table.insertRow(i)
-        for j, key in enumerate("model compute batch beam speed rtf seconds peak_mb avg_gpu peak_gpu wer cer error".split()):
+        for j, key in enumerate(
+            "model compute batch beam speed rtf seconds peak_mb avg_gpu peak_gpu wer cer error".split()
+        ):
             v = data.get(key)
-            text = f"{v:.4f}" if key == "rtf" and v is not None else f"{v:.2f}" if isinstance(v, float) else str(v) if v is not None else "—"
+            text = (
+                f"{v:.4f}"
+                if key == "rtf" and v is not None
+                else f"{v:.2f}"
+                if isinstance(v, float)
+                else str(v)
+                if v is not None
+                else "—"
+            )
             item = QTableWidgetItem(text)
             item.setToolTip(text)
             self.table.setItem(i, j, item)
@@ -161,9 +213,9 @@ class Benchmark(QWidget):
         self.note.setText("Тест завершён" if result else "Тест прерван")
         if result:
             from src.benchmark import best
+
             self.best = best(result["rows"])
             self.apply.setVisible(bool(self.best))
             self.result.setText(result["recommendation"])
             self.directory = str(result["directory"])
             self.folder.show()
-

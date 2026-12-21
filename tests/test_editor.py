@@ -1,0 +1,125 @@
+import os
+import unittest
+import wave
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QPlainTextEdit, QPushButton
+
+from src.storage import History
+from src.ui.editor import Editor
+from src.ui.editor_model import Transcript, seconds, stamp
+
+
+class EditorTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        history = History(home / "history.db")
+        self.editor = Editor(history)
+        self.addCleanup(self.editor.close)
+        self.addCleanup(self.editor.shutdown)
+        media = home / "two.wav"
+        with wave.open(str(media), "wb") as file:
+            file.setparams((1, 2, 16000, 0, "NONE", ""))
+            file.writeframes(b"\0\0" * 16000 + b"\0\x40" * 16000)
+        segments = [
+            dict(
+                start=0.0,
+                end=1.0,
+                text="Добрый день",
+                speaker="Иван",
+                words=[dict(word="Добрый", start=0, end=0.5), dict(word=" день", start=0.5, end=1)],
+            ),
+            dict(start=1.0, end=2.0, text="Второй день", speaker="Иван", words=[]),
+        ]
+        key = history.save(str(media), {"model": "small"}, {"segments": segments, "duration": 2.0})
+        self.editor.resize(980, 570)
+        self.editor.open(key)
+        self.editor.show()
+        QTest.qWait(20)
+
+    def test_undo_time_replace_autosave(self):
+        editor = self.editor
+        editor.model.retime(1, 1.25, 1.99, 2)
+        editor.jump(1100)
+        self.assertEqual(editor.model.active, -1)
+        editor.click(editor.model.index(1, 2))
+        self.assertEqual(editor.wave.position, 1250)
+        self.assertEqual(editor.model.active, 1)
+        editor.search.setText("ДЕНЬ")
+        editor.replacement.setText("вечер")
+        editor.replace_all()
+        self.assertEqual(editor.model.segments[0]["text"], "Добрый вечер")
+        editor.undo.click()
+        self.assertEqual(editor.model.segments[0]["text"], "Добрый день")
+        editor.redo.click()
+        QTest.qWait(650)
+        saved = editor.history.get(editor.key)["result"]["segments"]
+        self.assertEqual(saved[1]["text"], "Второй вечер")
+        self.assertEqual(saved[1]["start"], 1.25)
+        self.assertEqual(editor.model.segments, saved)
+
+    def test_dialog_split_merge(self):
+        editor = self.editor
+
+        def accept():
+            dialog = QApplication.activeModalWidget()
+            for b in dialog.findChildren(QPushButton):
+                if b.isDefault():
+                    b.click()
+                    break
+            if dialog.isVisible():
+                dialog.reject()
+
+        QTimer.singleShot(30, accept)
+        editor.divide.click()
+        self.assertEqual(editor.model.rowCount(), 3)
+        self.assertEqual(editor.model.segments[1]["text"], "день")
+        editor.select(0)
+        editor.join.click()
+        self.assertEqual(editor.model.rowCount(), 2)
+        self.assertEqual(len(editor.model.segments[0]["words"]), 2)
+        editor.undo.click()
+        self.assertEqual(editor.model.rowCount(), 3)
+        editor.undo.click()
+        self.assertEqual(editor.model.segments[0]["text"], "Добрый день")
+        self.assertTrue(editor.save())
+
+    def test_background_wave_and_edit(self):
+        editor = self.editor
+        editor.wave.pool.waitForDone()
+        QTest.qWait(30)
+        self.assertEqual(len(editor.wave.values), 100)
+        self.assertEqual(editor.wave.values[0], 0)
+        self.assertEqual(editor.wave.values[-1], 0.5)
+        editor.view.edit(editor.model.index(0, 2))
+        QTest.qWait(20)
+        text = editor.view.findChild(QPlainTextEdit)
+        text.setPlainText("В процессе")
+        editor.set_position(1500)
+        self.assertEqual(text.toPlainText(), "В процессе")
+        editor.search.setFocus()
+        QTest.qWait(25)
+        self.assertTrue(editor.save())
+        self.assertEqual(editor.history.get(editor.key)["result"]["segments"][0]["text"], "В процессе")
+
+    def test_long_recording_and_invalid_boundaries(self):
+        model = Transcript([dict(start=i, end=i + 1, text="да") for i in range(100000)])
+        self.assertEqual(model.at(90000.2), 90000)
+        self.assertEqual(seconds(stamp(90000.123)), 90000.123)
+        with self.assertRaises(ValueError):
+            model.retime(4, 7, 8, 100000)
+        with self.assertRaises(ValueError):
+            model.split(4, 0, 4.1)
+        model.setData(model.index(99999, 2), "нет")
+        self.assertEqual(len(model.undo.command(0).changes), 1)

@@ -1,27 +1,64 @@
 """LocalWhisper desktop shell."""
+
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import Qt, QSettings, QTimer, QUrl
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QMainWindow, QFrame, QWidget, QApplication, QStackedWidget, QScrollArea,
-    QFileDialog, QMessageBox, QListWidget, QProgressBar, QTableWidgetItem,
-    QCheckBox, QAbstractItemView,
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QFileDialog,
+    QFrame,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QTableWidgetItem,
+    QWidget,
 )
 
-from src.core import DATA, Settings
-from src import gpu, models
+from src import gpu
+from src import models as catalog
+from src.core import DATA, SETTINGS_DIR, Settings
+from src.exporters import FORMATS
 from src.storage import History
+
 from .benchmark import Benchmark
 from .editor import Editor
-from .worker import Worker
+from .models import ModelsPage
 from .widgets import (
-    MEDIA, EXTENSIONS, DropArea, button, clock, column, combo, field, label,
-    mark, row, table, theme, nav_icon, Number,
+    BAR,
+    EXTENSIONS,
+    FOOTER,
+    INSET,
+    INSPECTOR,
+    MEDIA,
+    NAV,
+    RAIL,
+    SPACE,
+    DropArea,
+    Number,
+    button,
+    clock,
+    column,
+    combo,
+    field,
+    label,
+    mark,
+    nav_icon,
+    row,
+    table,
+    theme,
 )
+from .worker import Inspector, Worker
 
-PAGES = ["Расшифровка", "Очередь задач", "История", "Модели", "Тестирование", "Настройки", "Редактор"]
+PAGES = ["Расшифровка", "Очередь", "История", "Модели", "Benchmark", "Настройки", "Редактор"]
 PRESETS = [
     ("Максимальное качество", "large-v3", "float16", 8, 5),
     ("Баланс", "large-v3-turbo", "float16", 8, 5),
@@ -35,72 +72,109 @@ class MainWindow(QMainWindow):
         QApplication.setStyle("Fusion")
         self.setWindowTitle("LocalWhisper")
         self.setWindowIcon(mark())
-        self.resize(1140, 790)
-        self.setMinimumSize(910, 580)
+        available = self.screen().availableGeometry()
+        self.resize(min(1200, available.width() - 24), min(760, available.height() - 48))
+        self.setMinimumSize(550, 300)
         self.history = History()
-        self.prefs = QSettings(str(DATA / "ui.ini"), QSettings.IniFormat)
+        self.prefs = QSettings(str(SETTINGS_DIR / "ui.ini"), QSettings.IniFormat)
         self.worker = Worker(self.history)
         self.worker.progress.connect(self.on_progress)
+        self.worker.partial.connect(self.show_partial)
         self.worker.done.connect(self.on_done)
+        self.inspector = Inspector()
+        self.inspector.hardware.connect(self.hardware)
+        self.inspector.metadata.connect(self.metadata)
+        self.inspector.found.connect(self.add_files)
+        self.inspector.failed.connect(self.report_problem)
         self.active = None
         self.closing = False
         self.pending = []
         self.selected = []
-        self.last_path = None
-        self.last_key = None
+        self.metadata_cache = {}
+        self.last_path = self.last_key = None
         self.records = []
         self.canvas = QWidget(objectName="canvas")
         self.setCentralWidget(self.canvas)
-        root = row()
-        root.setSpacing(0)
-        root.setContentsMargins(0, 0, 0, 0)
-        self.canvas.setLayout(root)
-        sidebar = QFrame(objectName="sidebar")
-        sidebar.setFixedWidth(212)
-        side = column(sidebar, 15, 5)
+        shell = column(self.canvas, spacing=0)
+        header = QFrame(objectName="header")
+        header.setFixedHeight(BAR)
         logo = label("")
-        logo.setPixmap(self.windowIcon().pixmap(34, 34))
-        side.addSpacing(9)
-        side.addLayout(row(logo, label("LocalWhisper", "brand"), None))
-        side.addSpacing(28)
-        self.nav = []
-        for i, title in enumerate(PAGES):
-            if i == 3:
-                side.addSpacing(18)
-            b = button(title, lambda checked=False, n=i: self.show_page(n), "nav")
-            b.setCheckable(True)
-            self.nav.append(b)
-            side.addWidget(b)
-        self.nav[-1].hide()
-        side.addStretch()
-        self.gpu_name = label("", "section")
-        self.gpu_name.setWordWrap(True)
-        self.gpu_info = label("", "muted")
-        side.addWidget(self.gpu_name)
-        side.addWidget(self.gpu_info)
-        side.addSpacing(12)
-        side.addWidget(label("●  Локальная обработка", "accent"))
-        root.addWidget(sidebar)
-        panel = column(margins=26, spacing=17)
-        root.addLayout(panel, 1)
+        logo.setPixmap(self.windowIcon().pixmap(24, 24))
+        self.collapse = button("", self.toggle_menu, "nav")
+        self.collapse.setAccessibleName("Свернуть или развернуть меню")
         self.title = label("", "title")
         self.busy = button("", self.show_active, "link")
         self.busy.hide()
-        heading = QWidget()
-        header = row(self.title, None, self.busy)
-        header.setContentsMargins(0, 0, 0, 0)
-        heading.setLayout(header)
-        heading.setFixedHeight(40)
-        panel.addWidget(heading)
+        brand = label("LocalWhisper", "brand")
+        brand.setFixedWidth(117)
+        self.local_label = label("Локальная обработка", "muted")
+        strip = row(
+            logo,
+            brand,
+            self.collapse,
+            self.title,
+            None,
+            self.busy,
+            self.local_label,
+        )
+        strip.setContentsMargins(INSET, 0, INSET, 0)
+        header.setLayout(strip)
+        shell.addWidget(header)
+        root = row()
+        root.setSpacing(0)
+        shell.addLayout(root, 1)
+        self.sidebar = QFrame(objectName="sidebar")
+        side = column(self.sidebar, SPACE, 4)
+        self.nav = []
+        for i, title in enumerate(PAGES):
+            b = button(title, lambda checked=False, n=i: self.show_page(n), "nav")
+            b.setCheckable(True)
+            b.setAccessibleName(title)
+            b.setToolTip(title)
+            b.setIconSize(QSize(18, 18))
+            self.nav.append(b)
+        for i in (0, 6, 1, 2, 3, 4, 5):
+            if i == 3:
+                side.addSpacing(SPACE)
+                side.addWidget(QFrame(objectName="divider"))
+                side.addSpacing(SPACE)
+            if i == 5:
+                side.addStretch()
+            side.addWidget(self.nav[i])
+        self.collapsed = self.prefs.value("compact", self.width() < 960, type=bool)
+        self.layout_menu()
+        root.addWidget(self.sidebar)
         self.stack = QStackedWidget()
-        panel.addWidget(self.stack)
+        root.addWidget(self.stack, 1)
+        footer = QFrame(objectName="footer")
+        footer.setFixedHeight(FOOTER)
+        self.app_status = label("Готово", "small")
+        self.gpu_name = label("", "small")
+        self.cuda = label("Проверка CUDA…", "small")
+        self.gpu_info = label("", "small")
+        status = row(self.app_status, None, self.gpu_name, self.cuda, self.gpu_info)
+        status.setContentsMargins(INSET, 0, INSET, 0)
+        status.setSpacing(INSET)
+        footer.setLayout(status)
+        shell.addWidget(footer)
         self.bench = Benchmark(self.start_bench, self.cancel, self.apply_result)
         self.editor = Editor(self.history)
-        for page in [self.home(), self.queue_page(), self.history_page(), self.model_page(),
-                     self.bench, self.settings_page(), self.editor]:
+        self.editor.browse.connect(lambda: self.show_page(2))
+        self.models_page = ModelsPage(self)
+        for page in [
+            self.home(),
+            self.queue_page(),
+            self.history_page(),
+            self.models_page,
+            self.bench,
+            self.settings_page(),
+            self.editor,
+        ]:
             scroller = QScrollArea()
             scroller.setWidgetResizable(True)
             scroller.setWidget(page)
+            if page != self.home_page:
+                page.layout().setContentsMargins(*([INSET] * 4))
             self.stack.addWidget(scroller)
         self.show_page(0)
         self.timer = QTimer(self, interval=750)
@@ -108,15 +182,55 @@ class MainWindow(QMainWindow):
         self.tick()
         self.timer.start()
         self.worker.start()
+        self.inspector.start()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "gpu_info"):
+            return
+        self.local_label.setVisible(self.width() >= 940)
+        self.gpu_name.setVisible(self.width() >= 680)
+        if self.height() < 430:
+            for b in self.nav:
+                b.setFixedHeight(max(21, (self.height() - 135) // 7))
+        else:
+            for b in self.nav:
+                b.setFixedHeight(34)
+
+    def hardware(self, info):
+        self.cuda.setText("CUDA доступна" if info["cuda"] else "CUDA недоступна")
+        self.cuda.setObjectName("success" if info["cuda"] else "warning")
+        self.cuda.setToolTip(info.get("error") or ", ".join(info.get("compute", [])))
+        self.cuda.style().polish(self.cuda)
+
+    def toggle_menu(self):
+        self.collapsed = not self.collapsed
+        self.prefs.setValue("compact", self.collapsed)
+        self.layout_menu()
+
+    def layout_menu(self):
+        self.sidebar.setFixedWidth(RAIL if self.collapsed else NAV)
+        self.collapse.setToolTip("Развернуть меню" if self.collapsed else "Свернуть меню")
+        for i, b in enumerate(self.nav):
+            b.setText("" if self.collapsed else " " + PAGES[i])
+
+    def report_problem(self, message):
+        box = QMessageBox(QMessageBox.Warning, "LocalWhisper", "", QMessageBox.Ok, self)
+        box.setTextFormat(Qt.PlainText)
+        box.setText(message)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.show()
 
     def show_page(self, i):
         if self.stack.currentIndex() == 6 and not self.editor.save():
             return
-        if i == 2:
+        if i == 0:
+            self.refresh_recent()
+        elif i == 2:
             self.refresh_history()
         elif i == 3:
-            self.refresh_models()
-        self.title.setText(PAGES[i] if i != 4 else "Тестирование производительности")
+            self.models_page.refresh()
+        self.title.setText(PAGES[i])
         self.stack.setCurrentIndex(i)
         for n, b in enumerate(self.nav):
             b.setChecked(n == i)
@@ -125,70 +239,215 @@ class MainWindow(QMainWindow):
         self.show_page({"download": 3, "benchmark": 4}.get(self.active, 1))
 
     def home(self):
-        page = QWidget()
-        layout = column(page, spacing=13)
+        self.home_page = page = QWidget()
+        work = row()
+        work.setContentsMargins(0, 0, 0, 0)
+        work.setSpacing(0)
+        page.setLayout(work)
+        layout = column(margins=INSET, spacing=SPACE)
+        work.addLayout(layout, 1)
         self.drop = DropArea()
         self.drop.files.connect(self.add_files)
         self.drop.browse.connect(self.choose)
-        layout.addWidget(self.drop, 1)
+        self.drop.folder.connect(self.choose_folder)
+        layout.addWidget(self.drop)
         self.files_box = QWidget()
-        files = column(self.files_box, spacing=5)
+        files = column(self.files_box, spacing=4)
         self.count = label("", "section")
-        files.addLayout(row(self.count, None, button("Убрать выбранные", self.remove_files, "link"),
-                            button("Очистить", lambda: self.set_files([]), "link")))
-        self.files = QListWidget()
+        self.remove = button("Убрать выбранные", self.remove_files, "link")
+        self.remove.setEnabled(False)
+        files.addLayout(
+            row(self.count, None, self.remove, button("Очистить", lambda: self.set_files([]), "link"))
+        )
+        self.files = table(["Запись", "Размер", "Длительность"])
         self.files.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.files.setFixedHeight(78)
+        self.files.itemSelectionChanged.connect(
+            lambda: self.remove.setEnabled(bool(self.files.selectedItems()))
+        )
+        self.files.setMinimumHeight(85)
         files.addWidget(self.files)
-        layout.addWidget(self.files_box)
+        layout.addWidget(self.files_box, 1)
         self.files_box.hide()
+        self.recent_box = QWidget()
+        recent = column(self.recent_box)
+        recent.addLayout(
+            row(
+                label("Последние расшифровки", "section"),
+                None,
+                button("Вся история", lambda: self.show_page(2), "link"),
+            )
+        )
+        self.recent = table(["Файл", "Модель", "Дата"])
+        self.recent.cellDoubleClicked.connect(
+            lambda i, _: self.open_result(key=self.recent.item(i, 0).data(Qt.UserRole))
+        )
+        recent.addWidget(self.recent)
+        layout.addWidget(self.recent_box, 1)
+        self.preview = QPlainTextEdit(readOnly=True, maximumBlockCount=150)
+        self.preview.setPlaceholderText("Здесь появятся распознанные фрагменты")
+        self.preview.setMinimumHeight(84)
+        layout.addWidget(self.preview, 1)
+        self.preview.hide()
+        self.state = label("Ожидание записи", "section")
+        self.state.setMinimumWidth(0)
+        self.state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.percent = label("", "accent")
+        layout.addLayout(row(self.state, self.percent))
+        self.bar = QProgressBar(textVisible=False)
+        self.bar.setValue(0)
+        layout.addWidget(self.bar)
+        self.metrics = label("", "small")
+        self.metrics.setWordWrap(True)
+        layout.addWidget(self.metrics)
+        self.metrics.hide()
+        self.repeat = button("Повторить", self.retry)
+        self.repeat.setEnabled(False)
+        self.stop = button("Отменить", self.cancel)
+        self.stop.setEnabled(False)
+        self.open_last = button("Открыть результат", self.open_result, "link")
+        self.open_last.hide()
+        self.actions = QWidget()
+        actions = row(self.open_last, None, self.repeat, self.stop)
+        actions.setContentsMargins(0, 0, 0, 0)
+        self.actions.setLayout(actions)
+        layout.addWidget(self.actions)
+        self.actions.hide()
+        self.output_link = button("", self.show_output, "link")
+        self.output_link.hide()
+        layout.addWidget(self.output_link)
         self.preset = combo([p[0] for p in PRESETS] + ["Вручную"])
-        self.model = combo([key for key in models.MODELS if key != "speaker"])
+        self.model = combo([key for key in catalog.MODELS if key != "speaker"])
         self.lang = combo([("Русский", "ru"), ("Английский", "en"), ("Автоопределение", None)])
-        layout.addLayout(row(field("Режим", self.preset), field("Модель", self.model), field("Язык", self.lang)))
-        self.more = button("+  Расширенные настройки", self.toggle_options, "link")
+        inspector = QFrame(objectName="inspector")
+        inspector.setFixedWidth(INSPECTOR)
+        work.addWidget(inspector)
+        right = column(inspector, INSET)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        body.setObjectName("controls")
+        scroll.setWidget(body)
+        right.addWidget(scroll, 1)
+        params = column(body)
+        params.addLayout(
+            row(
+                label("Распознавание", "section"),
+                None,
+                button("Модели", lambda: self.show_page(3), "link"),
+            )
+        )
+        for title, widget in (
+            ("Режим качества", self.preset),
+            ("Модель", self.model),
+            ("Язык", self.lang),
+        ):
+            params.addLayout(field(title, widget))
         self.diarize = QCheckBox("Разделить по спикерам")
-        self.diarize.setToolTip("Нужны install.ps1 -Diarization и модель для разделения речи.")
-        layout.addLayout(row(self.more, None, self.diarize))
+        self.diarize.setToolTip("При необходимости скачайте модель спикеров в разделе «Модели».")
+        self.words = QCheckBox("Временные метки слов")
+        params.addWidget(self.diarize)
+        params.addWidget(self.words)
+        self.more = button("+  Расширенные параметры", self.toggle_options, "link")
+        params.addWidget(self.more)
         self.advanced = QWidget()
         options = column(self.advanced)
         self.compute = combo([("FP16", "float16"), ("INT8_FLOAT16", "int8_float16")])
         self.batch = combo([1, 2, 4, 8, 16, 32])
         self.beam = Number(minimum=1, maximum=20)
-        options.addLayout(row(field("Вычисления", self.compute), field("Батч", self.batch), field("Beam size", self.beam)))
+        options.addLayout(field("Вычисления", self.compute))
+        options.addLayout(row(field("Батч", self.batch), field("Beam size", self.beam)))
         self.vad = QCheckBox("Фильтровать тишину (VAD)")
         self.vad.setChecked(True)
-        self.words = QCheckBox("Метки слов")
-        options.addLayout(row(self.vad, self.words, None))
+        options.addWidget(self.vad)
         self.advanced.hide()
-        layout.addWidget(self.advanced)
+        params.addWidget(self.advanced)
+        params.addWidget(QFrame(objectName="divider"))
+        params.addWidget(label("Сохранение", "section"))
+        self.format = combo(["Только в истории", *FORMATS])
+        self.output = QLineEdit(placeholderText="Папка для экспорта")
+        self.folder = button("Обзор…", self.choose_output)
+        params.addWidget(self.format)
+        params.addLayout(row(self.output, self.folder))
+        self.format.currentIndexChanged.connect(self.update_output)
+        self.update_output()
+        params.addStretch()
+        self.start = button("Расшифровать", self.enqueue, "primary")
+        self.start.setEnabled(False)
+        right.addWidget(self.start)
         self.preset.activated.connect(self.apply_preset)
         for control in (self.model, self.compute, self.batch):
             control.activated.connect(self.manual)
         self.beam.valueChanged.connect(self.manual)
         self.apply_preset(0)
-        self.state = label("Выберите запись для расшифровки", "section")
-        self.state.setWordWrap(True)
-        self.percent = label("0 %", "accent")
-        self.percent.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.percent.setFixedWidth(58)
-        layout.addSpacing(4)
-        layout.addLayout(row(self.state, self.percent))
-        self.bar = QProgressBar(textVisible=False)
-        self.bar.setValue(0)
-        layout.addWidget(self.bar)
-        self.metrics = label("Прошло  —             Осталось  —             Скорость  —", "muted")
-        layout.addWidget(self.metrics)
-        self.repeat = button("Повторить", self.retry)
-        self.repeat.setEnabled(False)
-        self.stop = button("Отменить", self.cancel)
-        self.stop.setEnabled(False)
-        self.start = button("Расшифровать", self.enqueue, "primary")
-        self.start.setEnabled(False)
-        self.open_last = button("Открыть результат", self.open_result, "link")
-        self.open_last.hide()
-        layout.addLayout(row(self.open_last, None, self.repeat, self.stop, self.start))
+        self.restore_options()
         return page
+
+    def show_output(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.target).parent)))
+
+    def refresh_recent(self):
+        if self.selected or self.active == "transcribe" or not self.preview.isHidden():
+            self.recent_box.hide()
+            return
+        records = self.history.list()[:12]
+        self.recent_box.setVisible(bool(records))
+        self.recent.setRowCount(len(records))
+        for i, rec in enumerate(records):
+            for j, text in enumerate((Path(rec["path"]).name, rec["model"], rec["created"])):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.UserRole, rec["id"])
+                item.setToolTip(rec["path"])
+                self.recent.setItem(i, j, item)
+
+    def restore_options(self):
+        self.apply_preset(self.prefs.value("preset", 0, type=int))
+        for key in ("model", "lang", "compute", "batch", "format"):
+            widget = getattr(self, key)
+            widget.setCurrentText(self.prefs.value(key, widget.currentText()))
+        self.beam.setValue(self.prefs.value("beam", self.beam.value(), type=int))
+        for key in ("vad", "words", "diarize"):
+            ctl = getattr(self, key)
+            ctl.setChecked(self.prefs.value(key, ctl.isChecked(), type=bool))
+        self.output.setText(self.prefs.value("output", ""))
+
+    def save_options(self):
+        for key in ("model", "lang", "compute", "batch", "format"):
+            self.prefs.setValue(key, getattr(self, key).currentText())
+        for key in ("vad", "words", "diarize"):
+            self.prefs.setValue(key, getattr(self, key).isChecked())
+        self.prefs.setValue("beam", self.beam.value())
+        self.prefs.setValue("preset", self.preset.currentIndex())
+        self.prefs.setValue("output", self.output.text())
+        self.prefs.sync()
+
+    def update_output(self):
+        enabled = self.format.currentIndex() > 0
+        self.output.setEnabled(enabled)
+        self.folder.setEnabled(enabled)
+
+    def choose_output(self):
+        path = QFileDialog.getExistingDirectory(self, "Папка для расшифровок", self.output.text())
+        if path:
+            self.output.setText(path)
+        return path
+
+    def select_model(self, name):
+        if self.model.findText(name) >= 0:
+            self.model.setCurrentText(name)
+            self.manual()
+            self.save_options()
+            self.show_page(0)
+
+    def choose_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Папка с записями")
+        if path:
+            self.add_files([path])
+
+    def show_partial(self, seg):
+        if seg is None:
+            self.preview.clear()
+        else:
+            self.preview.appendPlainText(f"{clock(seg['start'])}    {seg['text']}")
 
     def toggle_options(self):
         expanded = self.advanced.isHidden()
@@ -212,27 +471,55 @@ class MainWindow(QMainWindow):
         self.add_files(paths)
 
     def add_files(self, paths):
-        good = [p for p in paths if Path(p).suffix.lower()[1:] in EXTENSIONS and Path(p).is_file()]
-        self.set_files(list(dict.fromkeys(self.selected + good)))
-        if len(good) != len(paths):
-            QMessageBox.warning(self, "Выбор файлов", "Некоторые записи недоступны или их формат не поддерживается.")
+        good = []
+        for path in map(Path, paths):
+            if str(path).startswith("\\\\"):
+                self.report_problem("Выберите файл или папку на локальном диске.")
+            elif path.is_dir():
+                self.inspector.jobs.put(("folder", path))
+            elif path.suffix.lower()[1:] in EXTENSIONS and path.is_file():
+                good.append(str(path))
+        if good:
+            self.set_files(list(dict.fromkeys(self.selected + good)))
+        elif paths and not any(Path(p).is_dir() for p in paths):
+            self.report_problem("Нет доступных записей поддерживаемого формата.")
 
     def set_files(self, paths):
         self.selected = paths
-        self.files.clear()
-        self.files.addItems(paths)
+        self.files.setRowCount(len(paths))
+        self.file_rows = {p: i for i, p in enumerate(paths)}
+        for i, path in enumerate(paths):
+            item = QTableWidgetItem(Path(path).name)
+            item.setToolTip(path)
+            self.files.setItem(i, 0, item)
+            if path in self.metadata_cache:
+                self.metadata(path, *self.metadata_cache[path])
+            else:
+                self.files.setItem(i, 1, QTableWidgetItem("…"))
+                self.files.setItem(i, 2, QTableWidgetItem("…"))
+                self.inspector.jobs.put(("file", path))
         self.count.setText(f"Выбрано файлов  ·  {len(paths)}")
         self.files_box.setVisible(bool(paths))
         self.start.setEnabled(bool(paths))
         if self.active != "transcribe":
-            self.state.setText("Готово к запуску" if paths else "Выберите запись для расшифровки")
+            self.state.setText("Готово к запуску" if paths else "Ожидание записи")
             self.bar.setValue(0)
-            self.percent.setText("0 %")
-            self.metrics.setText("Прошло  —             Осталось  —             Скорость  —")
+            self.percent.clear()
+            self.preview.hide()
+            self.metrics.hide()
+            self.refresh_recent()
+
+    def metadata(self, path, size, seconds):
+        self.metadata_cache[path] = size, seconds
+        i = self.file_rows.get(path)
+        if i is not None:
+            size_text = f"{size / 1e6:.1f} МБ" if size >= 1e6 else f"{size / 1024:.1f} КБ"
+            self.files.setItem(i, 1, QTableWidgetItem(size_text))
+            self.files.setItem(i, 2, QTableWidgetItem(clock(seconds) if seconds is not None else "—"))
 
     def remove_files(self):
-        remove = {item.text() for item in self.files.selectedItems()}
-        self.set_files([p for p in self.selected if p not in remove])
+        remove = {i.row() for i in self.files.selectionModel().selectedRows()}
+        self.set_files([p for i, p in enumerate(self.selected) if i not in remove])
 
     def retry(self):
         self.enqueue_single(self.last_path)
@@ -244,10 +531,28 @@ class MainWindow(QMainWindow):
         self.set_files(saved)
 
     def enqueue(self):
-        settings = Settings(model=self.model.currentText(), language=self.lang.currentData(),
-                            compute=self.compute.currentData(), batch=self.batch.currentData(),
-                            beam=self.beam.value(), words=self.words.isChecked(),
-                            vad=self.vad.isChecked(), diarize=self.diarize.isChecked())
+        if self.models_page.busy():
+            self.report_problem("Завершите операцию с моделями перед началом обработки.")
+            return
+        output = ""
+        if self.format.currentIndex() > 0:
+            output = self.output.text().strip() or self.choose_output()
+            if not output:
+                return
+            if not Path(output).is_absolute() or output.startswith("\\\\"):
+                self.report_problem("Выберите локальную папку для экспорта.")
+                return
+        self.save_options()
+        settings = Settings(
+            model=self.model.currentText(),
+            language=self.lang.currentData(),
+            compute=self.compute.currentData(),
+            batch=self.batch.currentData(),
+            beam=self.beam.value(),
+            words=self.words.isChecked(),
+            vad=self.vad.isChecked(),
+            diarize=self.diarize.isChecked(),
+        )
         if not self.ready([settings.model] + (["speaker"] if settings.diarize else [])):
             return
         for path in self.selected:
@@ -257,21 +562,29 @@ class MainWindow(QMainWindow):
                 item = QTableWidgetItem(text)
                 item.setToolTip(path)
                 self.tasks.setItem(i, j, item)
-            self.pending.append((i, path, settings))
+            self.pending.append((i, path, settings, output, self.format.currentText()))
         self.set_files([])
         self.next_job()
 
     def ready(self, names):
-        missing = [m for m in names if not models.installed(m)]
+        missing = [m for m in names if not catalog.installed(m)]
         if missing:
             self.show_page(3)
-            QMessageBox.information(self, "Нужны модели", "Сначала скачайте модели: " + ", ".join(missing))
+            QMessageBox.information(
+                self, "Нужны модели", "Сначала скачайте модели: " + ", ".join(missing)
+            )
             return False
         return True
 
     def next_job(self):
         if self.pending and not self.active and not self.closing:
-            self.index, self.last_path, settings = self.pending.pop(0)
+            self.index, self.last_path, settings, output, fmt = self.pending.pop(0)
+            self.preview.clear()
+            self.preview.show()
+            self.recent_box.hide()
+            self.metrics.show()
+            self.actions.show()
+            self.output_link.hide()
             self.start_time = monotonic()
             self.elapsed_media = self.total = 0
             self.state.setText(Path(self.last_path).name)
@@ -281,7 +594,7 @@ class MainWindow(QMainWindow):
             self.stop.setEnabled(True)
             self.repeat.setEnabled(False)
             self.start.setText("В очередь")
-            self.dispatch("transcribe", self.last_path, settings)
+            self.dispatch("transcribe", self.last_path, settings, output, fmt)
 
     def queue_page(self):
         page = QWidget()
@@ -290,8 +603,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tasks)
         self.tasks.cellDoubleClicked.connect(lambda *_: self.queue_result())
         self.cancel_all = button("Отменить всё", self.clear_queue)
-        layout.addLayout(row(self.cancel_all, button("Отменить выбранную", self.cancel_selected),
-                             None, button("Открыть результат", self.queue_result)))
+        layout.addLayout(
+            row(
+                self.cancel_all,
+                button("Отменить выбранную", self.cancel_selected),
+                None,
+                button("Открыть результат", self.queue_result),
+            )
+        )
         return page
 
     def queue_result(self):
@@ -323,9 +642,14 @@ class MainWindow(QMainWindow):
         self.log = table(["Файл", "Модель", "Дата"])
         self.log.cellDoubleClicked.connect(lambda *_: self.open_history())
         layout.addWidget(self.log)
-        layout.addLayout(row(button("Удалить из истории", self.delete), None,
-                             button("Повторить с текущими настройками", self.reprocess),
-                             button("Открыть", self.open_history, "primary")))
+        layout.addLayout(
+            row(
+                button("Удалить из истории", self.delete),
+                None,
+                button("Повторить с текущими настройками", self.reprocess),
+                button("Открыть", self.open_history, "primary"),
+            )
+        )
         return page
 
     def refresh_history(self):
@@ -354,11 +678,15 @@ class MainWindow(QMainWindow):
     def delete(self):
         if self.log.currentRow() < 0:
             return
-        if QMessageBox.question(self, "История", "Удалить расшифровку? Исходный файл останется на диске.") == QMessageBox.Yes:
+        if (
+            QMessageBox.question(
+                self, "История", "Удалить расшифровку? Исходный файл останется на диске."
+            )
+            == QMessageBox.Yes
+        ):
             key = self.records[self.log.currentRow()]["id"]
             if getattr(self.editor, "key", None) == key:
-                self.nav[6].hide()
-                self.editor.model = None
+                self.editor.reset()
             if self.last_key == key:
                 self.open_last.hide()
             self.history.delete(key)
@@ -369,68 +697,42 @@ class MainWindow(QMainWindow):
             self.show_page(0)
             self.enqueue_single(self.records[self.log.currentRow()]["path"])
 
-    def model_page(self):
-        page = QWidget()
-        layout = column(page)
-        self.model_table = table(["Модель", "Размер", "На диске", "Действие"])
-        self.model_table.setRowCount(len(models.MODELS))
-        self.model_table.horizontalHeader().setMinimumSectionSize(130)
-        layout.addWidget(self.model_table)
-        self.download_note = label("Загрузка по запросу. Для обычной расшифровки достаточно одной модели.", "muted")
-        self.download_note.setWordWrap(True)
-        self.download_bar = QProgressBar(textVisible=False)
-        self.download_bar.setValue(0)
-        self.download_cancel = button("Отменить загрузку", self.cancel)
-        self.download_cancel.hide()
-        layout.addLayout(row(self.download_note, self.download_cancel))
-        layout.addWidget(self.download_bar)
-        note = label("Разделение спикеров необязательно. Установите дополнительные зависимости через install.ps1 -Diarization. Токен не нужен.", "muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        return page
-
-    def refresh_models(self):
-        for i, (name, size) in enumerate(models.MODELS.items()):
-            local = models.installed(name)
-            for j, value in enumerate(["Разделение спикеров" if name == "speaker" else name,
-                                       size, "Установлена" if local else "Нет"]):
-                self.model_table.setItem(i, j, QTableWidgetItem(value))
-            action = button("Готово" if local else "Скачать", lambda checked=False, n=name: self.download(n))
-            action.setEnabled(not local and self.active is None)
-            self.model_table.setCellWidget(i, 3, action)
-
-    def download(self, name):
-        self.dispatch("download", name)
-        self.download_cancel.show()
-        self.download_note.setText(f"{name}  ·  Подключение…")
-        self.download_bar.setValue(0)
-        self.refresh_models()
-
     def settings_page(self):
         page = QWidget()
         layout = column(page, spacing=16)
-        self.color = combo(["Светлая", "Тёмная"])
-        self.color.setCurrentIndex(self.prefs.value("dark", 0, type=int))
+        self.color = combo(["Светлая", "Тёмная", "Системная"])
+        self.color.setCurrentIndex(self.prefs.value("dark", 1, type=int))
         self.set_theme(self.color.currentIndex())
         self.color.currentIndexChanged.connect(self.set_theme)
+        QApplication.styleHints().colorSchemeChanged.connect(self.system_theme)
         layout.addLayout(field("Тема интерфейса", self.color))
         self.idle = Number(minimum=1, maximum=120, suffix=" мин")
         self.idle.setValue(self.prefs.value("idle", 5, type=int))
         self.worker.idle_minutes = self.idle.value()
         self.idle.valueChanged.connect(self.set_timeout)
         layout.addLayout(field("Освобождать видеопамять после простоя", self.idle))
-        layout.addWidget(button("Выгрузить модель после текущей задачи",
-                                lambda: self.worker.jobs.put(("release", ()))),
-                         0, Qt.AlignLeft)
+        layout.addWidget(
+            button(
+                "Выгрузить модель после текущей задачи", lambda: self.worker.jobs.put(("release", ()))
+            ),
+            0,
+            Qt.AlignLeft,
+        )
         layout.addSpacing(16)
         layout.addWidget(label("Локальное хранилище", "section"))
         path = label(str(DATA), "muted")
         path.setWordWrap(True)
         path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(path)
-        layout.addWidget(button("Открыть папку", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA)))),
-                         0, Qt.AlignLeft)
-        description = label("Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет используется только для загрузки моделей.", "muted")
+        layout.addWidget(
+            button("Открыть папку", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA)))),
+            0,
+            Qt.AlignLeft,
+        )
+        description = label(
+            "Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет используется только для загрузки моделей.",
+            "muted",
+        )
         description.setWordWrap(True)
         layout.addWidget(description)
         layout.addStretch()
@@ -442,10 +744,18 @@ class MainWindow(QMainWindow):
         if not self.active:
             self.worker.jobs.put(("release", ()))
 
+    def system_theme(self, scheme):
+        if self.color.currentIndex() == 2:
+            self.set_theme(2)
+
     def set_theme(self, index):
-        theme(bool(index))
+        dark = index == 1 or (
+            index == 2 and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        )
+        theme(dark)
+        self.collapse.setIcon(nav_icon(7, dark))
         for i, nav in enumerate(self.nav):
-            nav.setIcon(nav_icon(i, bool(index)))
+            nav.setIcon(nav_icon(i, dark))
         self.prefs.setValue("dark", index)
 
     def apply_result(self, config):
@@ -463,7 +773,7 @@ class MainWindow(QMainWindow):
             self.toggle_options()
 
     def start_bench(self, path, ref, options):
-        if self.active:
+        if self.active or self.models_page.busy():
             QMessageBox.information(self, "Занято", "Дождитесь завершения текущей задачи.")
             return False
         if not self.ready(["large-v3", "large-v3-turbo"]):
@@ -473,13 +783,17 @@ class MainWindow(QMainWindow):
 
     def dispatch(self, kind, *args):
         self.active = kind
-        self.busy.setText({"transcribe": "Расшифровка", "download": "Загрузка модели",
-                           "benchmark": "Тестирование"}[kind] + "  →")
+        self.busy.setText(
+            {"transcribe": "Расшифровка", "download": "Загрузка модели", "benchmark": "Тестирование"}[
+                kind
+            ]
+            + "  →"
+        )
         self.busy.show()
         self.worker.cancel.clear()
         self.worker.jobs.put((kind, args))
         if self.stack.currentIndex() == 3:
-            self.refresh_models()
+            self.models_page.refresh()
 
     def cancel(self):
         if self.active:
@@ -491,11 +805,8 @@ class MainWindow(QMainWindow):
             self.bench.append(*values)
             return
         done, total = values
-        percent = min(100, int(done*100/total)) if total else 0
-        if self.active == "download":
-            self.download_note.setText(f"{percent} %  ·  {done/1e6:.1f} из {total/1e6:.1f} МБ")
-            self.download_bar.setValue(percent)
-        elif self.active == "transcribe":
+        percent = min(100, int(done * 100 / total)) if total else 0
+        if self.active == "transcribe":
             self.elapsed_media, self.total = done, total
             self.percent.setText(f"{percent} %")
             self.bar.setValue(percent)
@@ -506,17 +817,30 @@ class MainWindow(QMainWindow):
     def tick(self):
         g = gpu.snapshot()
         self.gpu_name.setText((g["name"] or "GPU недоступен").replace("NVIDIA GeForce ", ""))
+
         def read(key):
             return str(g[key]) if g[key] is not None else "—"
-        self.gpu_info.setText(f"GPU  {read('util')} %     {read('temp')} °C\nПамять  {read('used')} / {read('total')} МиБ")
+
+        self.gpu_info.setText(
+            f"VRAM  {read('used')} / {read('total')} МиБ      GPU  {read('util')} %      {read('temp')} °C"
+        )
+        if self.models_page.busy():
+            self.app_status.setText("Работа с моделями")
+        elif self.active:
+            self.app_status.setText(self.busy.text().strip(" →"))
+        else:
+            self.app_status.setText("Готово")
         if self.active == "transcribe":
             self.update_metrics()
 
     def update_metrics(self):
-        elapsed = max(monotonic()-self.start_time, .001)
-        speed = self.elapsed_media/elapsed
-        eta = clock((self.total-self.elapsed_media)/speed) if speed else "—"
-        self.metrics.setText(f"Прошло  {clock(elapsed)}          Осталось  {eta}          Скорость  {speed:.2f}×")
+        elapsed = max(monotonic() - self.start_time, 0.001)
+        speed = self.elapsed_media / elapsed
+        eta = clock((self.total - self.elapsed_media) / speed) if speed else "—"
+        self.metrics.setText(
+            f"{clock(self.elapsed_media)} / {clock(self.total)}    ·    Прошло {clock(elapsed)}"
+            f"    ·    Осталось {eta}    ·    {speed:.2f}×"
+        )
 
     def on_done(self, result, error, cancelled):
         kind = self.active
@@ -525,17 +849,19 @@ class MainWindow(QMainWindow):
         status = "Отменено" if cancelled else "Ошибка" if error else "Готово"
         if kind == "benchmark":
             self.bench.finish(result)
-        elif kind == "download":
-            self.download_cancel.hide()
-            self.download_note.setText(status)
-            self.download_bar.setValue(100 if result is None and not cancelled and not error else 0)
         else:
             item = self.tasks.item(self.index, 2)
             self.stop.setEnabled(False)
             self.repeat.setEnabled(True)
             self.start.setText("Расшифровать")
             if result:
-                self.last_key, batch, duration = result
+                self.last_key, batch, duration, self.target, warning = result
+                if warning:
+                    self.report_problem(warning)
+                if self.target:
+                    self.output_link.setText("Открыть папку с результатом")
+                    self.output_link.setToolTip(self.target)
+                    self.output_link.show()
                 self.elapsed_media = self.total = duration
                 self.update_metrics()
                 item.setData(Qt.UserRole, self.last_key)
@@ -549,7 +875,7 @@ class MainWindow(QMainWindow):
             item.setToolTip(error or status)
             self.state.setText(status + "  ·  " + Path(self.last_path).name)
         if self.stack.currentIndex() == 3:
-            self.refresh_models()
+            self.models_page.refresh()
         if self.closing:
             self.close()
             return
@@ -567,11 +893,25 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.closing = False
             return
+        if self.models_page.busy():
+            event.ignore()
+            if (
+                self.closing
+                or QMessageBox.question(self, "Завершение", "Остановить операцию с моделью и выйти?")
+                == QMessageBox.Yes
+            ):
+                self.closing = True
+                self.models_page.cancel()
+                QTimer.singleShot(200, self.close)
+            return
         if self.active:
             event.ignore()
             if self.closing:
                 return
-            if QMessageBox.question(self, "Завершение", "Остановить обработку и выйти?") != QMessageBox.Yes:
+            if (
+                QMessageBox.question(self, "Завершение", "Остановить обработку и выйти?")
+                != QMessageBox.Yes
+            ):
                 return
             self.closing = True
             self.pending.clear()
@@ -580,9 +920,11 @@ class MainWindow(QMainWindow):
                 return
             QTimer.singleShot(0, self.close)
             return
+        self.save_options()
         self.timer.stop()
+        self.models_page.shutdown()
+        self.editor.shutdown()
+        self.inspector.stop()
         self.worker.jobs.put(("exit", ()))
         self.worker.wait()
         event.accept()
-
-

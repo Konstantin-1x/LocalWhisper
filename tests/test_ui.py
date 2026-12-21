@@ -1,14 +1,16 @@
 """Offscreen Qt integration. This exercises the queue, never benchmarks a fake GPU."""
+
 import os
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
+
 from src.storage import History
 from src.ui import MainWindow
 
@@ -23,7 +25,11 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         history = History(self.root / "test.sqlite3")
-        with patch("src.ui.DATA", self.root), patch("src.ui.History", return_value=history):
+        with (
+            patch("src.ui.DATA", self.root),
+            patch("src.ui.SETTINGS_DIR", self.root),
+            patch("src.ui.History", return_value=history),
+        ):
             self.win = MainWindow()
         self.addCleanup(self.win.close)
         self.win.show()
@@ -36,8 +42,9 @@ class DesktopTests(unittest.TestCase):
             QTest.qWait(20)
             self.assertEqual(win.stack.currentIndex(), page)
         win.color.setCurrentIndex(1)
-        win.bench.append(1, 1, dict(batch=4, speed=2.5, peak_mb=2000,
-                                  beam=3, compute="float16", model="large-v3"))
+        win.bench.append(
+            1, 1, dict(batch=4, speed=2.5, peak_mb=2000, beam=3, compute="float16", model="large-v3")
+        )
         QTest.qWait(50)
         for chart in win.bench.charts:
             self.assertEqual(len(chart.points), 1)
@@ -51,18 +58,26 @@ class DesktopTests(unittest.TestCase):
         win.apply_preset(1)
         self.assertEqual(win.model.currentText(), "large-v3-turbo")
 
-        def recognize(path, settings, progress, cancel):
+        def recognize(path, settings, progress, cancel, partial):
             progress(1, 2)
-            return dict(duration=2, batch=2, language="ru",
-                        segments=[dict(start=.2, end=1, text="Привет", speaker="Иван", words=[])])
+            partial(dict(start=0.2, text="Привет"))
+            return dict(
+                duration=2,
+                batch=2,
+                language="ru",
+                segments=[dict(start=0.2, end=1, text="Привет", speaker="Иван", words=[])],
+            )
 
-        with patch("src.ui.models.installed", return_value=True), \
-                patch("src.transcription.Engine.run", side_effect=recognize):
+        with (
+            patch("src.models.installed", return_value=True),
+            patch("src.transcription.Engine.run", side_effect=recognize),
+        ):
             win.start.click()
             timeout = monotonic() + 10
             while win.active and monotonic() < timeout:
                 QTest.qWait(20)
         self.assertIsNone(win.active)
+        self.assertIn("Привет", win.preview.toPlainText())
         self.assertEqual(len(win.history.list()), 2)
         win.open_last.click()
         editor = win.editor
@@ -79,8 +94,10 @@ class DesktopTests(unittest.TestCase):
         QTest.qWait(550)
         current = win.history.get(win.last_key)["result"]["segments"][0]
         self.assertEqual(current["text"], "Добрый день")
-        with patch("src.ui.editor.QInputDialog.getItem", return_value=("Иван", True)), \
-                patch("src.ui.editor.QInputDialog.getText", return_value=("Анна", True)):
+        with (
+            patch("src.ui.editor.QInputDialog.getItem", return_value=("Иван", True)),
+            patch("src.ui.editor.QInputDialog.getText", return_value=("Анна", True)),
+        ):
             editor.change_name()
         win.show_page(2)
         self.assertEqual(win.history.get(win.last_key)["result"]["segments"][0]["speaker"], "Анна")
