@@ -12,7 +12,6 @@ jobs:
     runs-on: windows-latest
     env:
       QT_QPA_PLATFORM: offscreen
-      LOCALWHISPER_HOME: ${{ runner.temp }}\lw-tests
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +26,8 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: python -m pytest -q
+        env:
+          LOCALWHISPER_HOME: ${{ runner.temp }}\lw-tests
   release:
     needs: check
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
