@@ -8,6 +8,29 @@ from src import core, models
 from src.core import Cancelled
 
 
+def test_model_locations_persist_and_are_independent(tmp_path, monkeypatch):
+    from src.diarization import speaker_root
+
+    monkeypatch.setattr(core, "SETTINGS_DIR", tmp_path)
+    core.set_model_root(tmp_path / "default")
+    models.set_location("tiny", tmp_path / "другой диск")
+    models.set_location("speaker", tmp_path / "voices")
+    root = tmp_path / "другой диск" / "tiny"
+    root.mkdir()
+    (root / "model.bin").write_bytes(b"abc")
+    monkeypatch.setitem(models.INDEX, "tiny", dict(files={"model.bin": [3, "x"]}))
+    core.set_model_root(tmp_path / "replacement")
+    assert models.folder("tiny") == root
+    assert models.installed("tiny")
+    assert speaker_root() == tmp_path / "voices" / "speaker"
+    assert models.folder("small") == tmp_path / "replacement" / "small"
+    models.set_location("tiny", None)
+    assert models.folder("tiny") == tmp_path / "replacement" / "tiny"
+    assert (root / "model.bin").read_bytes() == b"abc"
+    with pytest.raises(ValueError):
+        models.set_location("../outside", tmp_path)
+
+
 def test_recognizes_existing_files_and_removes_only_own_files(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "SETTINGS_DIR", tmp_path)
     core.set_model_root(tmp_path / "custom")

@@ -33,7 +33,7 @@ class Wizard(QDialog):
         self.device = label("Проверяем оборудование, CUDA и CTranslate2…")
         self.device.setWordWrap(True)
         layout.addWidget(self.device)
-        layout.addWidget(label("2    Папка моделей", "section"))
+        layout.addWidget(label("2    Общая папка моделей", "section"))
         self.path = directory_field()
         self.browse = button("Изменить…", self.choose)
         layout.addLayout(row(self.path, self.browse))
@@ -118,6 +118,7 @@ class Wizard(QDialog):
             + catalog.DETAILS[name][0]
             + extra_vad(name)
             + f"\nHugging Face · {spec['repo']} · {spec['license']}"
+            + f"\n{catalog.location(name)}"
         )
         self.action.setText(
             "Проверить и открыть"

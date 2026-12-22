@@ -11,11 +11,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from urllib.request import urlopen
 
-from src.core import Cancelled, model_root
+from src.core import Cancelled
 
 
 def speaker_root():
-    return model_root() / "speaker"
+    from src.models import location
+
+    return location("speaker")
 
 
 BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"

@@ -141,14 +141,14 @@ class ModelsPage(QWidget):
         layout = column(self, spacing=8)
         self.path = directory_field()
         self.browse = button("Изменить…", self.choose)
-        layout.addLayout(row(label("Хранилище", "muted"), self.path, self.browse))
+        layout.addLayout(row(label("Общая папка", "muted"), self.path, self.browse))
         self.auto = QCheckBox("Проверять раз в сутки")
         self.auto.setToolTip(
-            "Только общедоступные метаданные Hugging Face. Веса скачиваются с подтверждением."
+            "Поиск новых моделей и обновлений на Hugging Face. Веса скачиваются с подтверждением."
         )
         self.auto.setChecked(self.shell.prefs.value("catalog/daily", False, type=bool))
         self.auto.toggled.connect(self.toggle_auto)
-        self.sync = button("Проверить обновления", self.synchronize)
+        self.sync = button("Обновить каталог", self.synchronize)
         self.sync_note = label("", "small")
         self.check_status()
         layout.addLayout(row(self.sync, self.auto, None, self.sync_note))
@@ -172,7 +172,19 @@ class ModelsPage(QWidget):
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
         self.bar.hide()
-        for widget in (self.info, self.source, self.bar, self.note):
+        self.destination = directory_field()
+        self.destination.setAccessibleName("Папка выбранной модели")
+        self.pick_folder = button("Выбрать папку…", self.change_location)
+        self.reset_folder = button("Использовать общую", lambda: self.change_location(reset=True))
+        self.pick_folder.setToolTip(
+            "Выберите папку для этой модели. Уже загруженные файлы останутся на месте."
+        )
+        layout.addWidget(self.info)
+        layout.addWidget(self.source)
+        layout.addLayout(
+            row(label("Папка модели", "muted"), self.destination, self.pick_folder, self.reset_folder)
+        )
+        for widget in (self.bar, self.note):
             layout.addWidget(widget)
         self.get = button("Скачать", lambda: self.start("download"), "primary")
         self.check = button("Проверить", lambda: self.start("verify"))
@@ -229,6 +241,12 @@ class ModelsPage(QWidget):
         else:
             if job.result:
                 self.latest, self.checked_at = job.result
+                catalog.register_discovered()
+                self.names = list(catalog.MODELS)
+                self.grid.setRowCount(len(self.names))
+                for name in self.names:
+                    if name != "speaker" and self.shell.model.findText(name) < 0:
+                        self.shell.model.addItem(name)
             self.check_status()
             self.sync_note.setToolTip("")
             self.refresh()
@@ -274,6 +292,10 @@ class ModelsPage(QWidget):
 
     def details(self, *_):
         name = self.selected()
+        dest = catalog.location(name)
+        self.destination.setText(str(dest))
+        self.destination.setToolTip(str(catalog.folder(name)))
+        self.reset_folder.setVisible(dest != model_root() / name)
         target = self.update_for(name)
         previous = None
         self.info.setText(catalog.DETAILS[name][0] + extra_vad(name))
@@ -287,7 +309,16 @@ class ModelsPage(QWidget):
         self.source.setText(source)
         ready = catalog.installed(name)
         idle = not self.busy() and not getattr(self.shell, "active", None)
-        for control in (self.get, self.check, self.use, self.delete, self.browse, self.rollback):
+        for control in (
+            self.get,
+            self.check,
+            self.use,
+            self.delete,
+            self.browse,
+            self.rollback,
+            self.pick_folder,
+            self.reset_folder,
+        ):
             control.setEnabled(bool(idle))
         self.sync.setEnabled(not self.check_job and not self.busy())
         self.rollback.setVisible(bool(previous) and not self.busy())
@@ -311,6 +342,32 @@ class ModelsPage(QWidget):
                 "Качество, скорость и VRAM ориентировочны. Фактические показатели доступны в Benchmark."
             )
 
+    def change_location(self, *, reset=False):
+        name = self.selected()
+        parent = None
+        if not reset:
+            selected = QFileDialog.getExistingDirectory(
+                self, f"Выберите папку для «{title(name)}»", str(catalog.location(name).parent)
+            )
+            if not selected:
+                return
+            parent = Path(selected)
+            if parent.name.casefold() == name.casefold():
+                parent = parent.parent
+        old = catalog.location(name)
+        try:
+            catalog.set_location(name, parent)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Папка недоступна", str(exc))
+            return
+        self.shell.worker.jobs.put(("release", ()))
+        self.failed.discard(name)
+        self.refresh()
+        if old != catalog.location(name) and old.exists():
+            self.note.setText(
+                f"Прежние файлы остались в {old}. Чтобы снова использовать их, выберите эту папку."
+            )
+
     def choose(self):
         if choose_directory(self, self.path):
             self.shell.worker.jobs.put(("release", ()))
@@ -322,7 +379,7 @@ class ModelsPage(QWidget):
         answer = QMessageBox.question(
             self,
             "Удалить модель?",
-            f"Удалить все версии «{title(name)}» из папки\n{model_root() / name}?",
+            f"Удалить все версии «{title(name)}» из папки\n{catalog.location(name)}?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -350,7 +407,7 @@ class ModelsPage(QWidget):
             answer = QMessageBox.question(
                 self,
                 "Загрузка модели",
-                f"Скачать «{title(name)}» ({size}{extra_vad(name)})?\n{model_root() / name}\n{detail}",
+                f"Скачать «{title(name)}» ({size}{extra_vad(name)})?\n{catalog.location(name)}\n{detail}",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )

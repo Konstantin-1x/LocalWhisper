@@ -2,8 +2,10 @@
 
 import hashlib
 import re
+from pathlib import Path
 from shutil import disk_usage
 
+from src import core
 from src.core import Cancelled, ensure_vad, model_root, vad_ready
 
 from .catalog import INDEX, checked, read_json, write_json
@@ -34,13 +36,58 @@ def size_text(n):
 
 
 MODELS = {name: size_text(byte_size(name)) for name in DETAILS}
+
+
+def register_discovered():
+    for name in INDEX.copy():
+        if name not in MODELS:
+            DETAILS[name] = (
+                "Из каталога Hugging Face · характеристики проверьте в Benchmark",
+                "—",
+                "—",
+                "—",
+            )
+            MODELS[name] = size_text(byte_size(name))
+
+
+register_discovered()
 _invalid = set()
 
 
-def _base(name):
+def location(name):
     if name not in MODELS:
         raise ValueError(name)
+    try:
+        saved = read_json(core.SETTINGS_DIR / "locations.json")[name]
+        path = Path(saved)
+        if path.is_absolute() and path.name.casefold() == name.casefold():
+            return path
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
     return model_root() / name
+
+
+def set_location(name, parent=None):
+    """Store a dedicated subdirectory per model, never delete or move old files."""
+    if name not in MODELS:
+        raise ValueError(name)
+    config = core.SETTINGS_DIR / "locations.json"
+    locations = read_json(config) if config.exists() else {}
+    if not isinstance(locations, dict):
+        raise ValueError("Неверные настройки хранилища моделей")
+    if parent is None:
+        locations.pop(name, None)
+    else:
+        parent = Path(parent).expanduser().resolve()
+        parent.mkdir(parents=True, exist_ok=True)
+        dest = parent / name
+        if dest.is_symlink() or dest.resolve() != dest or (dest.exists() and not dest.is_dir()):
+            raise ValueError("Выберите доступную папку без перенаправлений")
+        locations[name] = str(dest)
+    write_json(config, locations)
+
+
+_base = location
 
 
 def revisions(name):
@@ -121,7 +168,7 @@ def _versions(name):
 
 def _safe_root(name):
     root = _base(name)
-    if root.resolve() != model_root().resolve() / name or root.is_symlink():
+    if root.resolve() != root.parent.resolve() / name or root.is_symlink():
         raise OSError("Папка модели перенаправлена. Выберите другой каталог.")
     return root
 

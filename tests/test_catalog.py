@@ -56,23 +56,31 @@ def test_invalid_metadata(change):
 
 def test_refresh_cache_and_error(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "CACHE", tmp_path / "catalog.json")
+    monkeypatch.setattr(catalog, "INDEX", catalog.BUNDLED.copy())
     session = MagicMock()
     session.__enter__.return_value = session
     monkeypatch.setattr(requests, "Session", lambda: session)
     payloads = []
-    for spec in models.INDEX.values():
+    for spec in catalog.BUNDLED.values():
         response = MagicMock(status_code=200)
         response.__enter__.return_value = response
         response.iter_content.return_value = [json.dumps(response_for(spec)).encode()]
+        payloads.append(response)
+    for _ in catalog.PUBLISHERS:
+        response = MagicMock(status_code=200)
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [b"[]"]
         payloads.append(response)
     session.get.side_effect = payloads
     assert catalog.cached() == ({}, 0)
     result = catalog.refresh(Event())
     assert catalog.cached() == result
-    assert result[0] == models.INDEX
-    assert session.get.call_count == 6
+    assert result[0] == catalog.BUNDLED
+    assert session.get.call_count == len(payloads)
     assert not session.trust_env
-    for call, spec in zip(session.get.call_args_list, models.INDEX.values(), strict=True):
+    for call, spec in zip(
+        session.get.call_args_list[: len(catalog.BUNDLED)], catalog.BUNDLED.values(), strict=True
+    ):
         assert call.args[0] == f"https://huggingface.co/api/models/{spec['repo']}?blobs=true"
         assert not call.kwargs["allow_redirects"]
     session.get.side_effect = requests.ConnectionError()
@@ -81,6 +89,52 @@ def test_refresh_cache_and_error(tmp_path, monkeypatch):
     assert catalog.cached() == result
     catalog.CACHE.write_text("{}")
     assert catalog.cached() == ({}, 0)
+
+
+def test_new_model_offline_baseline(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "CACHE", tmp_path / "catalog.json")
+    monkeypatch.setattr(catalog, "DISCOVERED", tmp_path / "discovered.json")
+    monkeypatch.setattr(catalog, "INDEX", catalog.BUNDLED.copy())
+    new = {**catalog.BUNDLED["tiny"], "repo": "Systran/faster-whisper-large-v9"}
+    entry = {
+        "id": new["repo"],
+        "library_name": "ctranslate2",
+        "pipeline_tag": "automatic-speech-recognition",
+        "tags": ["ru", "en", "license:mit"],
+    }
+    listing = [
+        {**entry, "id": "other/faster-whisper-invalid"},
+        {**entry, "id": "Systran/faster-whisper-../../unsafe"},
+        {**entry, "id": "Systran/faster-whisper-speaker"},
+        {**entry, "tags": ["en"]},
+        entry,
+    ]
+
+    def get(session, path, cancel):
+        if path.startswith("?"):
+            return listing
+        for spec in [*catalog.BUNDLED.values(), new]:
+            if path == f"/{spec['repo']}?blobs=true":
+                return response_for(spec)
+        pytest.fail(path)
+
+    monkeypatch.setattr(catalog, "_get", get)
+    first, _ = catalog.refresh(Event())
+    assert first == catalog.BUNDLED | {"large-v9": new}
+    new["revision"] = "1" * 40
+    latest = catalog.refresh(Event())
+    assert latest[0]["large-v9"] == new
+    catalog.INDEX.pop("large-v9")
+    catalog._restore()
+    assert catalog.INDEX == first
+    assert catalog.cached() == latest
+    listing.clear()
+    assert catalog.refresh(Event())[0] == latest[0]
+    unsafe = {**new, "files": {**new["files"], "../evil": [99, "a" * 40]}}
+    catalog.write_json(catalog.DISCOVERED, {"large-v9": unsafe})
+    catalog.INDEX.pop("large-v9")
+    catalog._restore()
+    assert catalog.INDEX == catalog.BUNDLED
 
 
 def test_update_cancel_rollback_remove(tmp_path, monkeypatch):
