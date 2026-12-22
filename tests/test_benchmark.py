@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,55 @@ from unittest.mock import Mock, patch
 
 from src import benchmark as bench
 from src.core import Cancelled
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+class BenchmarkSelectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_selection_follows_installations_and_launch(self):
+        from src.ui.benchmark import Benchmark, model_color
+
+        installed = {"speaker"}
+        self.enterContext(patch.object(bench.catalog, "installed", side_effect=installed.__contains__))
+        launch = Mock(return_value=True)
+        page = Benchmark(launch, Mock(), Mock())
+        self.addCleanup(page.close)
+        self.assertFalse(page.start.isEnabled())
+        installed.update(("tiny", "small"))
+        page.refresh_models()
+        self.assertEqual(page.selected_models, ("tiny", "small"))
+        page.toggle_model("tiny", False)
+        page.toggle_model("small", False)
+        self.assertFalse(page.start.isEnabled())
+        page.toggle_model("small", True)
+        self.assertTrue(page.start.isEnabled())
+        page.media.setText(__file__)
+        page.run()
+        self.assertEqual(launch.call_args.args[2]["models"], ("small",))
+        self.assertFalse(page.models_button.isEnabled())
+        page.finish(None)
+        self.assertTrue(page.models_button.isEnabled())
+        self.assertNotEqual(model_color("tiny"), model_color("small"))
+
+    def test_restore_three_models(self):
+        from src.ui.benchmark import Benchmark
+
+        page = Benchmark(Mock(), Mock(), Mock())
+        self.addCleanup(page.close)
+        data = json.loads((Path(__file__).resolve().parents[1] / "docs/results.json").read_text("utf8"))
+        data["rows"].extend([dict(r, model="tiny") for r in data["rows"][:24]])
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.json"
+            path.write_text(json.dumps(data), encoding="utf8")
+            page.restore_report(path)
+        self.assertEqual(page.table.rowCount(), 72)
+        self.assertEqual(set(page.legend.names), {"tiny", "large-v3", "large-v3-turbo"})
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -42,9 +92,31 @@ class BenchmarkTests(unittest.TestCase):
         self.enterContext(patch.object(bench, "DATA", self.directory))
         self.enterContext(
             patch.object(
+                bench.catalog, "installed", side_effect={"large-v3", "large-v3-turbo"}.__contains__
+            )
+        )
+        self.enterContext(
+            patch.object(
                 bench, "snapshot", return_value=dict(util=None, used=None, total=None, name=None)
             )
         )
+
+    def test_selected_model_only(self):
+        progress = Mock()
+        with (
+            patch.object(bench.catalog, "installed", return_value=True),
+            patch("src.transcription.Engine") as engine,
+        ):
+            engine.return_value.run.side_effect = lambda _, cfg, *args, **kwargs: dict(
+                batch=cfg.batch, duration=1, segments=[]
+            )
+            report = bench.run("test.wav", "", progress, Event(), models=["tiny", "tiny"])
+            self.assertEqual(report["models"], ["tiny"])
+            self.assertEqual({r["model"] for r in report["rows"]}, {"tiny"})
+            self.assertEqual(progress.call_args.args[:2], (24, 24))
+        for selection in ([], ["speaker"], ["tiny"], ["unknown"]):
+            with self.assertRaises(ValueError):
+                bench.run("test.wav", "", progress, Event(), models=selection)
 
     def test_grid_and_oom(self):
         def transcribe(path, settings, progress, cancel, retry):

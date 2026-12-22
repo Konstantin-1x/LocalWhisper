@@ -816,7 +816,7 @@ class MainWindow(QMainWindow):
         if self.active or self.models_page.busy():
             QMessageBox.information(self, "Занято", "Дождитесь завершения текущей задачи.")
             return False
-        if not self.ready(["large-v3", "large-v3-turbo"]):
+        if not self.ready(options["models"]):
             return False
         self.dispatch("benchmark", path, ref, options)
         return True

@@ -9,15 +9,52 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHeaderView,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QTableWidgetItem,
     QToolTip,
     QWidget,
 )
 
+from src import models as catalog
+from src.benchmark import PER_MODEL, available_models
 from src.core import DATA
 
 from .widgets import MEDIA, button, column, combo, label, row, table
+
+
+def model_color(name):
+    palette = ("#13a68d", "#3996ee", "#e99734", "#bb83ed", "#ea7188", "#4ebdce", "#9fba42", "#d07db1")
+    order = list(dict.fromkeys(("large-v3", "large-v3-turbo", *catalog.MODELS)))
+    if "speaker" in order:
+        order.remove("speaker")
+    i = order.index(name) if name in order else len(order)
+    return QColor(palette[i]) if i < len(palette) else QColor.fromHsv(i * 137 % 360, 155, 215)
+
+
+class Legend(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.names = ()
+        self.setFixedHeight(self.fontMetrics().height() + 4)
+
+    def display(self, names):
+        self.names = tuple(names)
+        self.setToolTip(", ".join(self.names))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        fm = p.fontMetrics()
+        x = 0
+        for i, name in enumerate(self.names):
+            space = (self.width() - x) // (len(self.names) - i)
+            text = fm.elidedText(name, Qt.ElideMiddle, max(0, space - 30))
+            p.fillRect(x, self.height() // 2 - 2, 10, 4, model_color(name))
+            p.setPen(self.palette().text().color())
+            p.drawText(x + 15, 0, space, self.height(), Qt.AlignVCenter, text)
+            x += min(space, fm.horizontalAdvance(text) + 30)
+        p.end()
 
 
 class ResultsHeader(QHeaderView):
@@ -132,7 +169,7 @@ class Graph(QWidget):
         for r in rows:
             groups[r["model"], r["compute"], r["beam"]].append(r)
         for (model, compute, beam), items in groups.items():
-            color = QColor("#3996ee" if "turbo" in model else "#13a68d")
+            color = model_color(model)
             p.setPen(QPen(color, 1.7, Qt.DotLine if "int8" in compute else Qt.SolidLine))
             prev = None
             for r in sorted(items, key=lambda a: a["batch"]):
@@ -172,7 +209,11 @@ class Benchmark(QWidget):
         self.vad = QCheckBox("Фильтр тишины")
         self.vad.setChecked(True)
         self.words = QCheckBox("Метки слов")
-        layout.addLayout(row(self.language, self.vad, self.words, None))
+        self.models_button = button("Модели", self.choose_models)
+        self.models_menu = QMenu(self)
+        self.excluded = set()
+        self.available = ()
+        layout.addLayout(row(self.language, self.vad, self.words, None, self.models_button))
         self.start = button("Начать тест", self.run, "primary")
         self.stop = button("Остановить", cancel)
         self.stop.setEnabled(False)
@@ -180,7 +221,7 @@ class Benchmark(QWidget):
             "CSV и JSON ↗", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.directory))
         )
         self.folder.hide()
-        self.note = label("48 замеров  ·  large-v3 и large-v3-turbo", "muted")
+        self.note = label("", "muted")
         self.note.setWordWrap(True)
         self.load_report = button("Открыть отчёт…", self.load)
         actions = row(self.start, self.stop, self.note, self.load_report, self.folder)
@@ -189,17 +230,8 @@ class Benchmark(QWidget):
         self.rows = []
         self.charts = [Graph("batch"), Graph("peak_mb")]
         layout.addLayout(row(*self.charts))
-        legend = row()
-        for name, color in (("large-v3", "#13a68d"), ("large-v3-turbo", "#3996ee")):
-            swatch = QWidget()
-            swatch.setFixedSize(12, 4)
-            swatch.setStyleSheet(f"background:{color};border-radius:2px;")
-            legend.addWidget(swatch)
-            legend.addWidget(label(name, "small"))
-            legend.addSpacing(12)
-        legend.addStretch()
-        legend.addWidget(label("Сплошная линия — FP16     Пунктир — INT8/FP16", "small"))
-        layout.addLayout(legend)
+        self.legend = Legend()
+        layout.addLayout(row(self.legend, label("Линия — FP16     Пунктир — INT8/FP16", "small")))
         self.table = table(
             [
                 "Модель",
@@ -254,6 +286,48 @@ class Benchmark(QWidget):
         bottom = row(self.result, self.apply)
         bottom.setStretch(0, 1)
         layout.addLayout(bottom)
+        self.refresh_models()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_models()
+
+    def choose_models(self):
+        self.refresh_models()
+        self.models_menu.clear()
+        for name in self.available:
+            action = self.models_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(name not in self.excluded)
+            action.toggled.connect(lambda checked, n=name: self.toggle_model(n, checked))
+        self.models_menu.popup(self.models_button.mapToGlobal(self.models_button.rect().bottomLeft()))
+
+    def toggle_model(self, name, checked):
+        if checked:
+            self.excluded.discard(name)
+        else:
+            self.excluded.add(name)
+        self.refresh_models()
+
+    def refresh_models(self):
+        if self.stop.isEnabled():
+            return
+        self.available = available_models()
+        self.selected_models = tuple(n for n in self.available if n not in self.excluded)
+        count = len(self.selected_models)
+        self.models_button.setText(f"Модели  {count} из {len(self.available)}  ▾")
+        self.models_button.setToolTip(", ".join(self.selected_models) or "Модели не выбраны")
+        self.models_button.setEnabled(bool(self.available))
+        self.start.setEnabled(bool(count))
+        if not self.rows:
+            self.legend.display(self.selected_models)
+            self.note.setText(
+                f"Измерений: {PER_MODEL * count}"
+                if count
+                else "Выберите модели для теста"
+                if self.available
+                else "Установите модель в разделе «Модели»"
+            )
 
     def highlight(self, index, *_):
         for chart in self.charts:
@@ -281,16 +355,17 @@ class Benchmark(QWidget):
     def restore_report(self, path):
         from math import isfinite
 
-        from src.benchmark import BATCHES, COMPUTE, MODELS, recommendation
+        from src.benchmark import BATCHES, COMPUTE, recommendation
 
         if path.stat().st_size > 2_000_000:
             raise ValueError("Слишком большой отчёт")
         rows = json.loads(path.read_text("utf-8-sig"))["rows"]
-        if not isinstance(rows, list) or not 0 < len(rows) <= 48:
+        if not isinstance(rows, list) or not 0 < len(rows) <= PER_MODEL * (len(catalog.MODELS) - 1):
             raise ValueError("Ожидался отчёт LocalWhisper")
         for r in rows:
             if (
-                r["model"] not in MODELS
+                r["model"] not in catalog.MODELS
+                or r["model"] == "speaker"
                 or r["compute"] not in COMPUTE
                 or r["batch"] not in BATCHES
                 or r["beam"] not in (1, 5)
@@ -316,6 +391,7 @@ class Benchmark(QWidget):
                 raise ValueError("Некорректные параметры измерения")
         summary = recommendation(rows)
         self.rows.clear()
+        self.legend.display(dict.fromkeys(r["model"] for r in rows))
         self.table.setRowCount(0)
         self.table.setColumnHidden(12, True)
         for n, r in enumerate(rows, 1):
@@ -332,16 +408,21 @@ class Benchmark(QWidget):
 
     def run(self):
         try:
+            self.refresh_models()
+            if not self.selected_models:
+                raise ValueError("Выберите установленную модель для теста.")
             if not Path(self.media.text()).is_file():
                 raise ValueError("Выберите существующую запись.")
             ref = Path(self.ref.text()).read_text(encoding="utf-8-sig") if self.ref.text() else ""
             options = dict(
+                models=self.selected_models,
                 language=self.language.currentData(),
                 vad=self.vad.isChecked(),
                 words=self.words.isChecked(),
             )
             if self.launch(self.media.text(), ref, options):
                 self.rows.clear()
+                self.legend.display(self.selected_models)
                 self.table.setRowCount(0)
                 self.table.setColumnHidden(12, True)
                 self.header.fit()
@@ -394,6 +475,7 @@ class Benchmark(QWidget):
             self.media,
             self.ref,
             self.language,
+            self.models_button,
             self.vad,
             self.words,
             self.browse_media,
@@ -404,8 +486,8 @@ class Benchmark(QWidget):
 
     def finish(self, result):
         self.set_controls(True)
-        self.start.setEnabled(True)
         self.stop.setEnabled(False)
+        self.refresh_models()
         self.note.setText("Тест завершён" if result else "Тест прерван")
         if result:
             from src.benchmark import best

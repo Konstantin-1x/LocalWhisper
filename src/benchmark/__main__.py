@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 from threading import Event
 
-from . import run
+from . import available_models, run
 
 
 def main():
@@ -16,7 +16,15 @@ def main():
     parser.add_argument("--language", choices=["ru", "en", "auto"], default="ru")
     parser.add_argument("--no-vad", action="store_true")
     parser.add_argument("--words", action="store_true")
+    parser.add_argument(
+        "--model",
+        action="append",
+        help="Повторите для нескольких моделей. По умолчанию выбраны все установленные.",
+    )
     args = parser.parse_args()
+    installed = available_models()
+    if not installed or not set(args.model or ()).issubset(installed):
+        parser.error("Выберите установленные модели. Доступны: " + (", ".join(installed) or "нет"))
     for item in (args.media, args.reference, args.warmup):
         if item and not item.is_file():
             parser.error(f"Отсутствует файл {item}")
@@ -35,6 +43,7 @@ def main():
         reference,
         progress,
         Event(),
+        models=args.model or installed,
         language=None if args.language == "auto" else args.language,
         vad=not args.no_vad,
         words=args.words,

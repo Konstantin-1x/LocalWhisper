@@ -12,13 +12,18 @@ from time import perf_counter
 
 from rapidfuzz.distance import Levenshtein
 
+from src import models as catalog
 from src.core import DATA, Cancelled, Settings
 from src.gpu import snapshot
 
-MODELS = ("large-v3", "large-v3-turbo")
 COMPUTE = ("float16", "int8_float16")
 BEAMS = (1, 5)
 BATCHES = (1, 2, 4, 8, 16, 32)
+PER_MODEL = len(COMPUTE) * len(BEAMS) * len(BATCHES)
+
+
+def available_models():
+    return tuple(name for name in catalog.MODELS if name != "speaker" and catalog.installed(name))
 
 
 def _normalize(text):
@@ -203,11 +208,24 @@ def _series(engine, path, settings, reference, cancel, warmup):
 
 
 def run(
-    path: str, reference: str, progress, cancel, *, language="ru", vad=True, words=False, warmup=None
+    path: str,
+    reference: str,
+    progress,
+    cancel,
+    *,
+    language="ru",
+    vad=True,
+    words=False,
+    warmup=None,
+    models=None,
 ) -> dict:
     """Measure each configuration once. Preserve completed rows on interruption."""
     from src.transcription import Engine
 
+    installed = available_models()
+    models = installed if models is None else tuple(dict.fromkeys(models))
+    if not models or not set(models).issubset(installed):
+        raise ValueError("Выберите установленные модели распознавания.")
     directory = DATA / "benchmarks" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     directory.mkdir(parents=True)
     device = snapshot()
@@ -215,16 +233,17 @@ def run(
     report = dict(
         directory=str(directory),
         gpu=device["name"],
+        models=list(models),
         total_mb=device["total"],
         rows=rows,
         recommendation="",
         complete=False,
         warmup=bool(warmup),
     )
-    total = len(MODELS) * len(COMPUTE) * len(BEAMS) * len(BATCHES)
+    total = len(models) * PER_MODEL
     engine = Engine()
     try:
-        for model in MODELS:
+        for model in models:
             for compute in COMPUTE:
                 settings = Settings(
                     model=model, compute=compute, language=language, vad=vad, words=words
