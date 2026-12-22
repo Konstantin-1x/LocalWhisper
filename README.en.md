@@ -2,7 +2,7 @@
 
 [Русский](README.md) · [Windows releases](https://github.com/Konstantin-1x/LocalWhisper/releases) · [RTX 5070 measurements](docs/results.md)
 
-Offline audio and video transcription for Windows with Faster Whisper, CTranslate2, Qt and NVIDIA CUDA. The UI is in Russian. Choose Russian, English or automatic language detection. Queue files or folders, edit synchronized segments, search and replace text, rename speakers, change timestamps, split and merge segments, then export plain or timestamped TXT, SRT, VTT, JSON, CSV or DOCX.
+Offline audio and video transcription for Windows with Faster Whisper, CTranslate2, Qt and NVIDIA CUDA. The UI is in Russian. Choose Russian, English or automatic language detection. Queue files or folders, edit synchronized segments, search and replace text, rename speakers, change timestamps, split and merge segments, then export plain or timestamped TXT, SRT, VTT, JSON, CSV, DOCX or PDF.
 
 ![Waveform and transcript editor](docs/screens/editor.png)
 
@@ -18,7 +18,9 @@ If CUDA is missing, check your driver and restore the full installation. Whisper
 
 ## Model updates and benchmarks
 
-Select «Проверить обновления» to check the six supported repositories or enable «Проверять раз в сутки» for daily metadata checks while running. Automatic checks are off by default. Downloading weights requires approval. Verified revisions can be rolled back offline. Open a previous results.json from the Benchmark screen to inspect measurements and apply the recommendation.
+Choose «Выбрать папку…» for an individual model directory. LocalWhisper remembers each location separately and leaves existing files in place. Select one or more installed models in Benchmark. In the editor, scroll the zoomed waveform with Shift + wheel, the scrollbar or a right-button drag. Seeking also scrolls the transcript while speech tracking is enabled.
+
+Select «Обновить каталог» to discover compatible multilingual Faster Whisper models from SYSTRAN and Dropbox Dash on Hugging Face or enable «Проверять раз в сутки» for daily metadata checks while running. Automatic checks are off by default. Downloading weights requires approval. Verified revisions can be rolled back offline. Open a previous results.json from the Benchmark screen to inspect measurements and apply the recommendation.
 
 ## Validation and development
 
