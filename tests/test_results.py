@@ -46,6 +46,11 @@ class ResultsTest(unittest.TestCase):
             with self.subTest(format=fmt):
                 dest = self.root / f"тест.{ext}"
                 export(dest, fmt, self.segments)
+                if ext == "pdf":
+                    data = dest.read_bytes()
+                    self.assertTrue(data.startswith(b"%PDF-"))
+                    self.assertTrue(data.rstrip().endswith(b"%%EOF"))
+                    continue
                 if ext == "docx":
                     text = Document(dest).paragraphs[-1].text
                     self.assertIn("Олег: Привет, мир!", text)

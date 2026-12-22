@@ -14,6 +14,7 @@ FORMATS = {
     "JSON": "json",
     "CSV": "csv",
     "DOCX": "docx",
+    "PDF": "pdf",
 }
 
 
@@ -60,6 +61,11 @@ def _docx(path, segments):
 
 def _write(path, format_name, segments):
     ext = FORMATS[format_name]
+    if ext == "pdf":
+        from .pdf import write_pdf
+
+        write_pdf(path, segments, _timestamp)
+        return
     if ext == "docx":
         _docx(path, segments)
         return
