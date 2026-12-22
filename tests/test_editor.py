@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QPlainTextEdit, QPushButton
 from src.storage import History
 from src.ui.editor import Editor
 from src.ui.editor_model import Transcript, seconds, stamp
+from src.ui.editor_waveform import envelope
 
 
 class EditorTest(unittest.TestCase):
@@ -130,3 +131,57 @@ class EditorTest(unittest.TestCase):
             model.split(4, 0, 4.1)
         model.setData(model.index(99999, 2), "нет")
         self.assertEqual(len(model.undo.command(0).changes), 1)
+
+    def test_paused_seek_and_silence(self):
+        ed = self.editor
+        rows = [dict(start=i, end=i + 0.5, text=str(i)) for i in range(100)]
+        ed.open(ed.history.save("missing.wav", {"model": "small"}, {"segments": rows, "duration": 100}))
+        ed.wave.seek.emit(81200)
+        self.assertEqual(ed.view.currentIndex().row(), 81)
+        self.assertTrue(
+            ed.view.viewport().rect().contains(ed.view.visualRect(ed.view.currentIndex()).center())
+        )
+        ed.skip(-5000)
+        self.assertEqual(ed.view.currentIndex().row(), 76)
+        ed.jump(30900)
+        self.assertEqual(ed.model.active, -1)
+        self.assertEqual(ed.view.currentIndex().row(), 31)
+        ed.follow.setChecked(False)
+        ed.jump(90000)
+        self.assertEqual(ed.view.currentIndex().row(), 31)
+        ed.follow.setChecked(True)
+        self.assertEqual(ed.view.currentIndex().row(), 90)
+
+    def test_zoom_pan_and_dynamic_range(self):
+        import numpy as np
+
+        wave = self.editor.wave
+        wave.duration = 100000
+        wave.scale(4)
+        self.assertTrue(wave.scroll.isVisible())
+        wave.scroll.setValue(40000)
+        wave.set_position(2000)
+        self.assertEqual(wave.left, 40000)
+        wave.set_position(8000, seek=True)
+        self.assertLessEqual(wave.left, 8000)
+        wave.pan(999999)
+        self.assertEqual(wave.left, 75000)
+        wave.scale(0.25)
+        self.assertTrue(wave.scroll.isHidden())
+        values = np.tile(np.repeat([0.01, 0.12, 0.3], 100), 10)
+        values[::100] = 1
+        bars = envelope(values, 0, len(values), 30)
+        self.assertLess(bars[0], 0.1)
+        self.assertGreater(bars[2], 0.9)
+
+    def test_popup_alignment(self):
+        speed = self.editor.speed
+        for index in (0, 2, 5, 6):
+            speed.setCurrentIndex(index)
+            speed.showPopup()
+            self.app.processEvents()
+            view = speed.view()
+            item = view.visualRect(speed.model().index(index, 0))
+            y = view.viewport().mapToGlobal(item.center()).y()
+            speed.hidePopup()
+            self.assertLessEqual(abs(y - speed.mapToGlobal(speed.rect().center()).y()), 2)

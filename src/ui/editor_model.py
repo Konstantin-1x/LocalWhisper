@@ -60,6 +60,18 @@ class Transcript(QAbstractTableModel):
         row = self.times[pos][1]
         return row if self.segments[row]["end"] > time else -1
 
+    def nearest(self, time):
+        """Keep pauses unhighlighted but reveal the nearest phrase on seek."""
+        if not self.times:
+            return -1
+        pos = bisect_right(self.times, (time, len(self.segments)))
+        if pos == 0:
+            return self.times[0][1]
+        previous = self.times[pos - 1][1]
+        if pos < len(self.times) and self.times[pos][0] - time < time - self.segments[previous]["end"]:
+            return self.times[pos][1]
+        return previous
+
     def highlight(self, row):
         if row == self.active:
             return

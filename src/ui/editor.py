@@ -25,7 +25,19 @@ from src.exporters import FORMATS, export
 
 from .editor_model import Transcript, seconds, stamp
 from .editor_waveform import Waveform
-from .widgets import BLUE, INSET, button, clock, column, combo, label, row
+from .widgets import BLUE, INSET, Select, button, clock, column, combo, label, row
+
+
+class SpeedSelect(Select):
+    def showPopup(self):
+        super().showPopup()
+        view = self.view()
+        popup = view.window()
+        selected = view.visualRect(self.model().index(self.currentIndex(), 0))
+        offset = view.viewport().mapTo(popup, selected.center()).y()
+        target = self.mapToGlobal(self.rect().center()).y() - offset
+        screen = self.screen().availableGeometry()
+        popup.move(popup.x(), max(screen.top(), min(target, screen.bottom() - popup.height() + 1)))
 
 
 def transport_icon(playing):
@@ -97,7 +109,7 @@ class Editor(QWidget):
         )
         info.addWidget(button("Открыть историю", self.browse.emit, "primary"), 0, Qt.AlignCenter)
         info.addStretch()
-        layout = column(content)
+        layout = column(content, INSET)
         self.name = label("", "section")
         self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status = label("", "muted")
@@ -107,16 +119,22 @@ class Editor(QWidget):
         self.wave = Waveform()
         self.wave.seek.connect(self.jump)
         layout.addWidget(self.wave)
+        layout.addWidget(self.wave.scroll)
         self.play = button("Слушать", self.toggle, "primary")
         self.play.setIcon(transport_icon(False))
         self.play.setToolTip("Воспроизведение или пауза (пробел)")
         self.position = label("", "muted")
-        self.speed = combo([(f"{x:g}×", x) for x in (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)])
+        self.speed = SpeedSelect()
+        for rate in (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2):
+            self.speed.addItem(f"{rate:g}×", rate)
         self.speed.setCurrentIndex(2)
         self.speed.setAccessibleName("Скорость воспроизведения")
         self.speed.currentIndexChanged.connect(self.change_speed)
         self.follow = QCheckBox("Следить за речью")
         self.follow.setChecked(True)
+        self.follow.toggled.connect(
+            lambda enabled: enabled and self.set_position(self.wave.position, seek=True)
+        )
         layout.addLayout(
             row(
                 self.play,
@@ -490,34 +508,38 @@ class Editor(QWidget):
 
     def click(self, index):
         if index.isValid():
-            self.jump(round(1000 * self.model.segments[index.row()]["start"]))
+            self.jump(round(1000 * self.model.segments[index.row()]["start"]), from_table=True)
             if index.column() == 0 and self.play.isEnabled():
                 self.start_player()
                 self.player.play()
 
-    def set_position(self, ms):
-        self.wave.set_position(ms)
+    def set_position(self, ms, *, seek=False, from_table=False):
+        self.wave.set_position(ms, seek=seek)
         self.position.setText(clock(ms / 1000) + " / " + clock(self.duration / 1000))
         if self.model is None:
             return
         current = self.model.at(ms / 1000)
-        if current != self.model.active:
-            self.model.highlight(current)
-            if (
-                current >= 0
-                and self.follow.isChecked()
-                and self.player
-                and self.player.isPlaying()
-                and self.view.state() != QAbstractItemView.EditingState
-            ):
-                self.view.scrollTo(self.model.index(current, 2))
+        changed = current != self.model.active
+        self.model.highlight(current)
+        if (
+            from_table
+            or not self.follow.isChecked()
+            or self.view.state() == QAbstractItemView.EditingState
+        ):
+            return
+        if seek and current < 0:
+            current = self.model.nearest(ms / 1000)
+        if current >= 0 and (seek or changed):
+            self.select(current)
+            if seek:
+                self.view.scrollTo(self.model.index(current, 2), QAbstractItemView.PositionAtCenter)
 
     def skip(self, delta):
         self.jump(self.wave.position + delta)
 
-    def jump(self, ms):
+    def jump(self, ms, *, from_table=False):
         self.pending = max(0, min(self.duration, ms))
-        self.set_position(self.pending)
+        self.set_position(self.pending, seek=True, from_table=from_table)
         if self.player and self.player.isSeekable():
             self.player.setPosition(self.pending)
 

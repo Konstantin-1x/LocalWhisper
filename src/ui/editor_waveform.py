@@ -3,9 +3,9 @@
 from math import ceil
 from threading import Event
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, Qt, QThreadPool, Signal
 from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QScrollBar, QWidget
 
 from src.audio import RATE, windows
 from src.core import Cancelled
@@ -24,11 +24,25 @@ def peaks(path, duration, cancel):
         samples = np.concatenate((partial, audio))
         n = len(samples) // block * block
         if n:
-            chunks.append(np.abs(samples[:n].reshape(-1, block)).max(axis=1))
+            chunks.append(np.sqrt(np.mean(samples[:n].reshape(-1, block) ** 2, axis=1)))
         partial = samples[n:].copy()
     if len(partial):
-        chunks.append(np.array([np.abs(partial).max()]))
+        chunks.append(np.array([np.sqrt(np.mean(partial**2))]))
     return np.concatenate(chunks)
+
+
+def envelope(values, first, last, count):
+    """Average short RMS frames per bar. A single loud sample cannot fill a whole second."""
+    import numpy as np
+
+    edges = np.linspace(first, last, count + 1).astype(int)
+    starts = edges[:-1].clip(0, len(values) - 1)
+    ends = np.maximum(starts + 1, edges[1:]).clip(max=len(values))
+    # Only sum the visible interval. Duplicate indices repeat frames at high zoom.
+    base = starts[0]
+    sums = np.r_[0.0, np.cumsum(values[base : ends[-1]], dtype=float)]
+    levels = (sums[ends - base] - sums[starts - base]) / (ends - starts)
+    return np.minimum(1, levels / max(0.001, np.percentile(levels, 99) * 1.05))
 
 
 class Results(QObject):
@@ -67,6 +81,12 @@ class Waveform(QWidget):
         self.duration = 1
         self.position = self.left = 0
         self.zoom = 1
+        self.scroll = QScrollBar(Qt.Horizontal)
+        self.scroll.setAccessibleName("Прокрутка звуковой дорожки")
+        self.scroll.hide()
+        self.scroll.valueChanged.connect(self.pan)
+        self.browsing = False
+        self.drag = None
         self.values = None
         self.message = ""
         self.setAccessibleName("Звуковая волна и шкала времени")
@@ -81,8 +101,13 @@ class Waveform(QWidget):
         self.duration = max(1, duration)
         self.position = self.left = 0
         self.zoom = 1
+        self.browsing = False
+        self._sync_scroll()
         self.values = None
-        self.setToolTip("Щелчок или перетаскивание для перемотки. Колесо мыши меняет масштаб.")
+        self.setToolTip(
+            "Щелчок или перетаскивание для перемотки. Колесо меняет масштаб. "
+            "Shift + колесо или перетаскивание правой кнопкой прокручивает дорожку."
+        )
         if path.is_file():
             self.message = "Построение звуковой волны…"
             self.pool.start(BuildWave(str(path), duration / 1000, self.cancel, self.results))
@@ -103,28 +128,63 @@ class Waveform(QWidget):
     def span(self):
         return self.duration / self.zoom
 
-    def set_position(self, ms):
-        self.position = max(0, min(self.duration, ms))
-        if not self.left <= ms <= self.left + self.span:
-            self.left = max(0, min(self.duration - self.span, ms - self.span / 5))
+    def _sync_scroll(self):
+        with QSignalBlocker(self.scroll):
+            self.scroll.setRange(0, round(self.duration - self.span))
+            self.scroll.setPageStep(round(self.span))
+            self.scroll.setSingleStep(max(1, round(self.span / 12)))
+            self.scroll.setValue(round(self.left))
+            self.scroll.setVisible(self.zoom > 1)
         self.update()
 
-    def scale(self, factor, anchor=0.5):
-        point = self.left + anchor * self.span
-        self.zoom = min(max(1, self.duration / 5000), max(1, self.zoom * factor))
-        self.left = max(0, min(self.duration - self.span, point - anchor * self.span))
+    def pan(self, left):
+        self.left = max(0, min(self.duration - self.span, left))
+        self.browsing = not self.left <= self.position <= self.left + self.span
+        self._sync_scroll()
+
+    def set_position(self, ms, seek=False):
+        self.position = max(0, min(self.duration, ms))
+        if seek or self.left <= ms <= self.left + self.span:
+            self.browsing = False
+        if not self.browsing and not self.left <= ms <= self.left + self.span:
+            self.pan(ms - self.span / 5)
         self.update()
+
+    def scale(self, factor, anchor=None):
+        if anchor is None:
+            point, anchor = self.position, 0.5
+        else:
+            point = self.left + anchor * self.span
+        self.zoom = min(max(1, self.duration / 5000), max(1, self.zoom * factor))
+        self.pan(point - anchor * self.span)
 
     def wheelEvent(self, event):
-        self.scale(2 if event.angleDelta().y() > 0 else 0.5, event.position().x() / self.width())
+        delta = event.angleDelta()
+        if delta.x() or event.modifiers() & Qt.ShiftModifier:
+            self.pan(self.left - (delta.x() or delta.y()) * self.span / 960)
+        elif delta.y():
+            self.scale(2 if delta.y() > 0 else 0.5, event.position().x() / self.width())
         event.accept()
 
     def mousePressEvent(self, event):
+        if event.button() in (Qt.RightButton, Qt.MiddleButton):
+            self.drag = (event.position().x(), self.left)
+            self.setCursor(Qt.ClosedHandCursor)
+        else:
+            self.mouseMoveEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag is not None:
+            start, left = self.drag
+            self.pan(left + (start - event.position().x()) * self.span / self.width())
+            return
         if event.buttons() & Qt.LeftButton:
             ratio = min(1, max(0, event.position().x() / self.width()))
             self.seek.emit(round(self.left + self.span * ratio))
 
-    mouseMoveEvent = mousePressEvent
+    def mouseReleaseEvent(self, event):
+        self.drag = None
+        self.setCursor(Qt.PointingHandCursor)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -147,19 +207,16 @@ class Waveform(QWidget):
         if self.values is None:
             p.drawText(self.rect(), Qt.AlignCenter, self.message)
         else:
-            import numpy as np
-
             count = max(1, width // 2)
             first = self.left * len(self.values) / self.duration
             last = (self.left + self.span) * len(self.values) / self.duration
-            indices = np.linspace(first, last, count + 1).astype(int).clip(0, len(self.values) - 1)
-            data = np.maximum.reduceat(self.values, indices)[:-1]
-            p.setPen(QPen(active, 1.4))
+            data = envelope(self.values, first, last, count)
+            p.setPen(QPen(active, 1))
             for i, amplitude in enumerate(data):
                 x = 2 * i + 1
                 if x >= marker and x - 2 < marker or i == 0 and marker < 0:
-                    p.setPen(QPen(muted, 1.4))
-                size = max(1, round(min(1, amplitude * 1.3) * (height - center - 5)))
+                    p.setPen(QPen(muted, 1))
+                size = max(1, round(amplitude * (height - center - 5)))
                 p.drawLine(x, center - size, x, center + size)
         p.setPen(QPen(active, 2))
         p.drawLine(marker, 0, marker, height)
