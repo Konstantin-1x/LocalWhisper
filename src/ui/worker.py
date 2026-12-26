@@ -46,11 +46,39 @@ class Worker(QThread):
             from src.transcription import Engine
 
             self.engine = Engine()
-        path, settings, output, fmt = args
-        data = self.engine.run(path, settings, self.report, self.cancel, partial=self.partial.emit)
+        from src.audio import fingerprint
+
+        path, settings, output, fmt, *resume = args
+        source = fingerprint(path)
+        key = resume[0] if resume else None
+        previous = self.history.get(key)["result"] if key is not None else None
+        if previous and previous.get("source") != source:
+            raise ValueError("Исходная запись изменилась. Начните новую расшифровку.")
+        count = len(previous["segments"]) if previous else 0
+
+        def checkpoint(data):
+            nonlocal key, count
+            if fingerprint(path) != source:
+                raise ValueError("Исходная запись изменилась во время распознавания")
+            key = self.history.save(
+                path, asdict(settings), dict(data, source=source), key=key, state="partial", start=count
+            )
+            count = len(data["segments"])
+
+        data = self.engine.run(
+            path,
+            settings,
+            self.report,
+            self.cancel,
+            partial=self.partial.emit,
+            checkpoint=checkpoint,
+            resume=previous,
+        )
         if self.cancel.is_set():
             raise Cancelled()
-        key = self.history.save(path, asdict(settings), data)
+        key = self.history.save(
+            path, asdict(settings), data, key=key, start=0 if settings.diarize else count
+        )
         target, warning = "", ""
         if output:
             try:

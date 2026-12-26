@@ -264,6 +264,7 @@ class Editor(QWidget):
         self.search.clear()
         self.replacement.clear()
         self.model = Transcript(result["segments"])
+        self.saved_rows = self.model.segments.copy()
         self.view.setModel(self.model)
         self.view.setColumnWidth(0, max(130, self.fontMetrics().horizontalAdvance("000:00:00.000") + 28))
         self.view.setColumnWidth(1, 115)
@@ -320,7 +321,14 @@ class Editor(QWidget):
             return
         if self.dirty:
             # Commands replace whole dicts. A shallow list copy is a stable snapshot.
-            self.job = self.writer.submit(self.history.update, self.key, self.model.segments.copy())
+            snapshot = self.model.segments.copy()
+            changed = (
+                None
+                if len(snapshot) != len(self.saved_rows)
+                else [i for i, row in enumerate(snapshot) if row is not self.saved_rows[i]]
+            )
+            self.job = self.writer.submit(self.history.update, self.key, snapshot, changed)
+            self.saving_rows = snapshot
             self.dirty = False
             self.timer.start(60)
 
@@ -328,6 +336,7 @@ class Editor(QWidget):
         job, self.job = self.job, None
         try:
             job.result()
+            self.saved_rows = self.saving_rows
         except Exception as e:
             self.dirty = True
             self.status.setText("Не сохранено")

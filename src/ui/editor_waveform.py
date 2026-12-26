@@ -1,13 +1,12 @@
 """Bounded PCM peak extraction off the GUI thread and a zoomable ruler."""
 
-from math import ceil
 from threading import Event
 
 from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, Qt, QThreadPool, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QScrollBar, QWidget
 
-from src.audio import RATE, windows
+from src.audio import Peaks, fingerprint, windows
 from src.core import Cancelled
 
 from .widgets import clock
@@ -16,19 +15,22 @@ from .widgets import clock
 def peaks(path, duration, cancel):
     import numpy as np
 
-    # At most ~180k values per recording, with 20 ms detail for shorter clips.
-    block = max(320, ceil(duration * RATE / 180000))
-    partial = np.empty(0, dtype=np.float32)
-    chunks = []
+    from src.core import DATA
+
+    key = fingerprint(path)
+    cache = DATA / "cache" / f"wave-{key}.f32"
+    try:
+        if 0 < cache.stat().st_size <= 720004:
+            values = np.fromfile(cache, dtype="<f4")
+            if len(values) and np.isfinite(values).all():
+                return values
+    except OSError:
+        pass
+    rms = Peaks(duration)
     for _, audio, _ in windows(path, cancel, seconds=20):
-        samples = np.concatenate((partial, audio))
-        n = len(samples) // block * block
-        if n:
-            chunks.append(np.sqrt(np.mean(samples[:n].reshape(-1, block) ** 2, axis=1)))
-        partial = samples[n:].copy()
-    if len(partial):
-        chunks.append(np.array([np.sqrt(np.mean(partial**2))]))
-    return np.concatenate(chunks)
+        rms.add(audio)
+    rms.cache(key)
+    return rms.values()
 
 
 def envelope(values, first, last, count):

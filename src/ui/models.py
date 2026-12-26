@@ -474,3 +474,45 @@ class ModelsPage(QWidget):
         if self.job:
             self.cancel()
             self.job.wait()
+
+
+def install_selected(names):
+    """Second phase of Online Setup. Use the same verified resumable transfers as the UI."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QDialog, QProgressDialog
+
+    from src.core import SETTINGS_DIR
+
+    if not names or any(name not in catalog.MODELS for name in names):
+        return 2
+    for name in dict.fromkeys(names):
+        dialog = QProgressDialog(title(name), "Отмена", 0, 1000)
+        dialog.setWindowTitle("LocalWhisper · Установка моделей")
+        dialog.setMinimumWidth(440)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        transfer = Transfer(dialog, name, "download")
+        transfer.update.connect(
+            lambda value, text, ui=dialog: (ui.setLabelText(text), ui.setValue(value))
+        )
+        dialog.canceled.connect(transfer.cancel.set)
+        transfer.finished.connect(dialog.accept)
+        transfer.start()
+        if dialog.exec() != QDialog.Accepted:
+            transfer.cancel.set()
+        transfer.wait()
+        if transfer.error or transfer.cancel.is_set():
+            QMessageBox.warning(
+                None,
+                "LocalWhisper",
+                (transfer.error or "Загрузка отменена.")
+                + "\nПриложение установлено. Продолжите загрузку в разделе «Модели».",
+            )
+            return 1
+    chosen = next((name for name in names if name != "speaker"), None)
+    if chosen:
+        prefs = QSettings(str(SETTINGS_DIR / "ui.ini"), QSettings.IniFormat)
+        prefs.setValue("model", chosen)
+        prefs.setValue("setup/done", True)
+        prefs.sync()
+    return 0

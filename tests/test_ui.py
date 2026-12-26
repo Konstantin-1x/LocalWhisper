@@ -83,7 +83,7 @@ class DesktopTests(unittest.TestCase):
         win.apply_preset(1)
         self.assertEqual(win.model.currentText(), "large-v3-turbo")
 
-        def recognize(path, settings, progress, cancel, partial):
+        def recognize(path, settings, progress, cancel, partial, **kwargs):
             progress(1, 2)
             partial(dict(start=0.2, text="Привет"))
             return dict(

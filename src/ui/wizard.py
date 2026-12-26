@@ -84,7 +84,7 @@ class Wizard(QDialog):
         else:
             description += (
                 "\nПроверьте драйвер NVIDIA и переустановите приложение для восстановления DLL. "
-                "Редактор и история доступны без CUDA.\n" + data["error"][:180]
+                "Для распознавания выберите CPU в расширенных параметрах.\n" + data["error"][:180]
             )
         self.device.setText(description)
         self.recommended = (
@@ -125,12 +125,12 @@ class Wizard(QDialog):
             if catalog.installed(name)
             else f"Скачать {catalog.MODELS[name]} и открыть"
         )
-        self.action.setEnabled(self.ready)
+        self.action.setEnabled(True)
 
     def start(self):
-        if not self.ready or self.job:
+        if self.job:
             return
-        self.job = Transfer(self, self.model.currentData(), "setup")
+        self.job = Transfer(self, self.model.currentData(), "setup" if self.ready else "download")
         self.job.update.connect(self.progress)
         self.job.phase.connect(self.status.setText)
         self.job.finished.connect(self.completed)

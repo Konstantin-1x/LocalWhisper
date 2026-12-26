@@ -63,7 +63,8 @@ def runtime():
 
         import ctranslate2 as ct
 
-        if not ct.get_cuda_device_count():
+        data["count"] = ct.get_cuda_device_count()
+        if not data["count"]:
             raise RuntimeError("Нет доступного устройства CUDA. Проверьте драйвер NVIDIA.")
         if os.name == "nt":
             for name in ("cudart64_12.dll", "cublas64_12.dll", "cudnn64_9.dll"):

@@ -143,7 +143,7 @@ def _label(segments, turns):
     segments[:] = labeled
 
 
-def assign(path: str, segments: list, cancel, audio=None):
+def assign(path: str, segments: list, cancel, audio=None, prepared=None):
     if not segments:
         return
     _check(cancel)
@@ -154,14 +154,17 @@ def assign(path: str, segments: list, cancel, audio=None):
     # A windowed PyInstaller bootloader has no standard streams.
     args = ["--diarize-pcm"] if getattr(sys, "frozen", False) else ["-m", "src.diarization"]
     with TemporaryDirectory(dir=TEMP) as work:
-        with (Path(work) / "audio.pcm").open("wb") as pcm:
-            if audio is not None:
-                pcm.write(audio)
-            else:
-                from src.audio import windows
+        if prepared is not None:
+            Path(prepared).replace(Path(work) / "audio.pcm")
+        else:
+            with (Path(work) / "audio.pcm").open("wb") as pcm:
+                if audio is not None:
+                    pcm.write(audio)
+                else:
+                    from src.audio import windows
 
-                for _, chunk, _ in windows(path, cancel):
-                    pcm.write(chunk)
+                    for _, chunk, _ in windows(path, cancel):
+                        pcm.write(chunk)
         _check(cancel)
         with subprocess.Popen(
             [sys.executable, *args, work],

@@ -60,12 +60,13 @@ def check():
                     )
                     for part in path.parts
                 )
-                or re.search(r"credential|secret|\.env|token|private.key", str(path))
+                or re.search(r"credential|secret|\.env|\btoken\b|private.key", str(path))
             ):
                 invalid.add(name)
             if path.suffix in (".json", ".txt", ".csv") and name not in {
                 "requirements.txt",
                 "requirements-build.txt",
+                "requirements-lock.txt",
                 "packaging/version.txt",
                 "scripts/speech.txt",
                 "src/models/manifest.json",

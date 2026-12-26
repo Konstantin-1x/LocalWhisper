@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = (
     Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
 )
-VERSION = "0.9.0-rc.3"
+VERSION = "0.9.0-rc.4"
 LEGACY = ROOT / "data"
 DATA = Path(
     os.environ.get("LOCALWHISPER_HOME")
@@ -90,6 +90,8 @@ class Settings:
     vad: bool = True
     words: bool = False
     diarize: bool = False
+    device: str = "cuda:0"
+    calibrate: bool = False
 
 
 os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1")

@@ -1,4 +1,4 @@
-"""GPU-only recognizer. Owned by one worker at a time."""
+"""Local recognizer. Owned by one worker at a time."""
 
 import gc
 from dataclasses import replace
@@ -25,7 +25,7 @@ class Engine:
             gc.collect()
 
     def load(self, settings: Settings):
-        key = folder(settings.model), settings.compute
+        key = folder(settings.model), settings.compute, settings.device
         if self.key == key:
             return
         self.release()
@@ -42,18 +42,27 @@ class Engine:
             from src.core import model_root
 
             vad.get_assets_path = lambda: str(model_root() / "silero")
-        if not ct.get_cuda_device_count() or settings.compute not in ct.get_supported_compute_types(
-            "cuda", 0
+        device, _, number = settings.device.partition(":")
+        index = int(number or 0)
+        if device not in ("cpu", "cuda") or (
+            device == "cuda" and not 0 <= index < ct.get_cuda_device_count()
         ):
-            raise RuntimeError(f"CUDA 0 не поддерживает {settings.compute}. Проверьте драйвер NVIDIA.")
+            raise RuntimeError(
+                f"Недоступно устройство {settings.device}. Выберите CPU или другую видеокарту."
+            )
+        if settings.compute not in ct.get_supported_compute_types(device, index):
+            raise RuntimeError(f"{settings.device} не поддерживает {settings.compute}")
         model = WhisperModel(
             str(folder(settings.model)),
-            device="cuda",
-            device_index=0,
+            device=device,
+            device_index=index,
             compute_type=settings.compute,
             local_files_only=True,
         )
-        if model.model.device != "cuda" or model.model.compute_type != settings.compute:
+        if model.model.device != device or (
+            model.model.compute_type != settings.compute
+            and not (device == "cpu" and model.model.compute_type == "int8_float32")
+        ):
             raise RuntimeError("CTranslate2 изменил устройство или точность")
         self.key, self.model = key, model
 
@@ -99,15 +108,103 @@ class Engine:
             progress(offset + min(duration, s.end))
         return output, info.language
 
-    def run(self, path, settings, progress, cancel, retry=True, partial=None):
+    def tune(self, audio, settings, cancel):
+        import hashlib
+        import json
+        import platform
+        from time import perf_counter
+
+        from src.core import SETTINGS_DIR
+        from src.gpu import snapshot
+
+        if len(audio) < 30 * RATE:
+            return settings
+        profile = (
+            str(self.key),
+            platform.processor(),
+            snapshot()["name"],
+            settings.beam,
+            settings.words,
+            settings.vad,
+            settings.diarize,
+            settings.language,
+        )
+        key = hashlib.sha256(json.dumps(profile).encode()).hexdigest()
+        target = SETTINGS_DIR / f"batch-{key}.txt"
+        if target.exists() and (value := target.read_text().strip()) in {"4", "8", "16"}:
+            return replace(settings, batch=int(value))
+        timings = []
+        for size in (4, 8, 16):
+            if cancel.is_set():
+                raise Cancelled()
+            sample = replace(settings, batch=size)
+            try:
+                start = perf_counter()
+                parts, _ = self._infer(
+                    audio[: 90 * RATE], 0, sample, settings.language, lambda _: None, cancel
+                )
+                if parts:
+                    timings.append((perf_counter() - start, size))
+            except RuntimeError as exc:
+                if not is_oom(exc):
+                    raise
+                self.release()
+                self.load(settings)
+                break
+        if not timings:
+            return settings
+        best = min(timings)[1]
+        target.write_text(str(best))
+        return replace(settings, batch=best)
+
+    def run(
+        self, path, settings, progress, cancel, retry=True, partial=None, checkpoint=None, resume=None
+    ):
+        from contextlib import ExitStack
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from src.core import TEMP
+
+        with ExitStack() as stack:
+            pcm = None
+            if settings.diarize:
+                folder = stack.enter_context(TemporaryDirectory(dir=TEMP))
+                pcm = stack.enter_context((Path(folder) / "speech.pcm").open("wb"))
+            return self._run(path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm)
+
+    def _run(self, path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm):
+        from src.audio import Peaks
+
         if cancel.is_set():
             raise Cancelled()
         self.load(settings)
-        segments = []
-        language = settings.language
+        resume = resume or {}
+        segments = resume.get("segments", []).copy()
+        language = resume.get("language", settings.language)
+        boundary = resume.get("duration", 0)
+        rms = None
+        tuned = False
         duration = 0
         for offset, audio, total in windows(path, cancel):
             duration = offset + len(audio) / RATE
+
+            if pcm is not None:
+                pcm.write(audio)
+            if checkpoint:
+                if rms is None:
+                    rms = Peaks(total or duration)
+                rms.add(audio)
+            if boundary:
+                if duration <= boundary + 0.5 / RATE:
+                    progress(duration, max(duration, total))
+                    if abs(duration - boundary) < 0.5 / RATE:
+                        boundary = 0
+                    continue
+                raise RuntimeError("Изменились границы аудио. Запустите обработку заново.")
+            if settings.calibrate and not tuned:
+                settings = self.tune(audio, settings, cancel)
+                tuned = True
 
             def tick(done):
                 progress(done, max(duration, total))
@@ -133,12 +230,23 @@ class Engine:
             segments.extend(parts)
             if parts:
                 language = detected
+            if checkpoint:
+                checkpoint(
+                    dict(segments=segments, duration=duration, language=language, batch=settings.batch)
+                )
             tick(duration)
+        if boundary:
+            raise RuntimeError("Исходная запись стала короче")
+        if rms is not None:
+            from src.audio import fingerprint
+
+            rms.cache(fingerprint(path))
         if cancel.is_set():
             raise Cancelled()
         if segments and settings.diarize:
             from src.diarization import assign
 
-            assign(path, segments, cancel, audio=audio if offset == 0 else None)
+            pcm.close()
+            assign(path, segments, cancel, prepared=pcm.name)
         progress(duration, duration)
         return dict(segments=segments, duration=duration, language=language, batch=settings.batch)

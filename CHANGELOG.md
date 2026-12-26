@@ -1,5 +1,11 @@
 # Изменения
 
+## 0.9.0-rc.4
+
+- Online Setup downloads verified application and optional CUDA payloads. Select models during installation.
+- Resume completed windows, retry diarization and export history backups. Store edited segments separately.
+- Reuse PCM and waveform data. Select CPU INT8 or a CUDA device and optionally tune the batch size.
+
 ## 0.9.0-rc.3 · 2026-12-22
 
 - Редактор прокручивает текст при перемотке, в том числе на паузе. Изменены отступы и положение меню скорости.

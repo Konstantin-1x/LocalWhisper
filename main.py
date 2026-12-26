@@ -33,6 +33,10 @@ def start():
             QMessageBox.critical(None, "LocalWhisper", str(exc)[:600] + "\n" + str(DATA / "logs"))
 
     sys.excepthook = report
+    if sys.argv[1:2] == ["--install-models"]:
+        from src.ui.models import install_selected
+
+        return install_selected(sys.argv[2:])
     window = MainWindow()
     window.setWindowIcon(QIcon(str(Path(__file__).parent / "assets/icon.svg")))
     if "--diagnose" in sys.argv:

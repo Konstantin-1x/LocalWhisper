@@ -71,6 +71,8 @@ def verify(w):
             if not installed(name):
                 raise FileNotFoundError(name)
             w.select_model(name)
+            if "--cpu" in sys.argv:
+                w.device.setCurrentIndex(w.device.findData("cpu"))
             w.words.setChecked(True)
             w.diarize.setChecked("--speakers" in sys.argv)
             w.format.setCurrentIndex(0)

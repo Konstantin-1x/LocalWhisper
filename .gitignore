@@ -38,7 +38,9 @@ release/
 *.pem
 *.key
 *credentials*
-*token*
+*.token
+.token
+access_token*
 *secret*
 *.wav
 *.mp3
@@ -54,13 +56,11 @@ release/
 *.srt
 *.vtt
 *.docx
-*.txt
 !requirements*.txt
 !scripts/speech.txt
 !packaging/version.txt
 !docs/installed.txt
 transcripts/
 exports/
-*.csv
 !docs/results.csv
 *-meta.json
