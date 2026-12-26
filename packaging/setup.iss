@@ -1,8 +1,8 @@
 [Setup]
 AppId=LocalWhisper.Desktop.x64
 AppName=LocalWhisper
-AppVersion=0.9.0-rc.4
-VersionInfoVersion=0.9.0.4
+AppVersion=0.9.0-rc.5
+VersionInfoVersion=0.9.0.5
 AppPublisher=Konstantin-1x
 AppPublisherURL=https://github.com/Konstantin-1x/LocalWhisper
 DefaultDirName={localappdata}\Programs\LocalWhisper
@@ -112,8 +112,6 @@ begin
     DeleteFile(Base+'database\history.sqlite3');
     DeleteFile(Base+'database\history.sqlite3-wal');
     DeleteFile(Base+'database\history.sqlite3-shm');
-    if MsgBox('Удалить ежедневные резервные копии истории? / Remove daily history backups?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-      DelTree(Base+'database\backups\history-????-??-??.sqlite3', False, True, False);
   end;
   if MsgBox('Удалить настройки? / Delete application settings?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
     DeleteFile(Base+'settings\ui.ini');

@@ -4,30 +4,31 @@ import atexit
 from threading import Lock
 
 _lock = Lock()
-_device = None
+_devices = {}
 
 
-def _handle(nv):
-    global _device
+def _handle(nv, index):
     with _lock:
-        if _device is None:
+        if not _devices:
             nv.nvmlInit()
             try:
-                _device = nv.nvmlDeviceGetHandleByIndex(0)
+                _devices[index] = nv.nvmlDeviceGetHandleByIndex(index)
             except nv.NVMLError:
                 nv.nvmlShutdown()
                 raise
             atexit.register(nv.nvmlShutdown)
-        return _device
+        elif index not in _devices:
+            _devices[index] = nv.nvmlDeviceGetHandleByIndex(index)
+        return _devices[index]
 
 
-def snapshot() -> dict:
+def snapshot(index=0) -> dict:
     """Keep unavailable readings distinct from genuine zero utilization."""
     data = dict(name=None, util=None, temp=None, used=None, total=None)
     try:
         import pynvml as nv
 
-        device = _handle(nv)
+        device = _handle(nv, index)
     except (ImportError, OSError):
         return data
     except nv.NVMLError:

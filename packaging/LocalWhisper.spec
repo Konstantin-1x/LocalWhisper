@@ -10,7 +10,13 @@ datas=[(str(root/'src/models/manifest.json'),'src/models'),(str(root/'assets/ico
 datas += [(str(p),'notices') for p in (root/'packaging').glob('*.md')]
 for name in ('faster-whisper','huggingface-hub','tokenizers','ctranslate2','sherpa-onnx','av','onnxruntime'):
     datas+=copy_metadata(name)
-for p in site.glob('*.dist-info'):
+import re
+def canonical(name):
+    return re.sub(r"[-_.]+","-",name).lower()
+locked={canonical(line.split("==")[0]) for line in (root/"requirements-lock.txt").read_text("utf8").splitlines() if "==" in line}
+for p in sorted(site.glob('*.dist-info')):
+    if canonical(p.name.rsplit("-",1)[0]) not in locked:
+        continue
     for f in p.rglob('*'):
         if f.is_file() and f.name.upper().startswith(('LICENSE','COPYING','NOTICE','COPYRIGHT')):
             datas.append((str(f),str(Path('notices')/f.parent.relative_to(site))))

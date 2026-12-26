@@ -55,27 +55,24 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
-      - run: python -m pip install -r requirements-build.txt -c requirements-lock.txt
-      - name: Validate tag and build GUI
+          python-version: '3.12.10'
+      - name: Install locked release environment
         run: |
-          python -c "import os;from src.core import VERSION;assert os.environ['GITHUB_REF_NAME']=='v'+VERSION"
+          python -m venv .venv
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m PyInstaller --noconfirm packaging/LocalWhisper.spec
-      - name: Check packaged UI without CUDA or weights
-        env:
-          QT_QPA_PLATFORM: offscreen
-          LOCALWHISPER_HOME: ${{ runner.temp }}\lw-smoke
+          .\.venv\Scripts\python.exe -m pip install --no-deps -r requirements-lock.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m pip check
+      - name: Validate tag, build twice and compare every release file
         run: |
-          python -c "import subprocess; subprocess.run(['dist/LocalWhisper/LocalWhisper.exe','--diagnose'],check=True,timeout=150)"
-      - name: Build Online Setup and verified components
-        run: |
-          python -m scripts.compiler
+          .\.venv\Scripts\python.exe -c "import os;from src.core import VERSION;assert os.environ['GITHUB_REF_NAME']=='v'+VERSION"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m scripts.compiler
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:ISCC = (Resolve-Path build/inno/ISCC.exe).Path
-          python -m scripts.package
+          .\.venv\Scripts\python.exe -m scripts.reproduce
       - name: Verify setup on loopback, CPU, CUDA and upgrade
-        run: python -m scripts.check_setup
+        run: .\.venv\Scripts\python.exe -m scripts.check_setup
       - name: Publish tagged artifacts
         env:
           GH_TOKEN: ${{ github.token }}

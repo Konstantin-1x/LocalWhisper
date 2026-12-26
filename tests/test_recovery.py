@@ -64,6 +64,7 @@ def test_partial_resume_and_diarization(tmp_path, monkeypatch):
     os.utime(path, ns=(stamp, stamp))
     monkeypatch.setattr(diarization, "assign", Mock())
     worker.process("transcribe", (*args, key))
+    assert worker.engine.load.call_count == 2
     assert worker.engine._infer.call_count == 2
     assert not history.incomplete(key)
     assert len(history.list()) == 1
@@ -89,9 +90,8 @@ def test_legacy_database_paging_edits_backup(tmp_path):
         h.save(str(i), {"model": "tiny"}, {"segments": []})
     assert len(h.list(limit=12)) == 12
     assert h.list(limit=1, offset=15)[0]["id"] == 1
-    h.daily_backup()
-    h.daily_backup()
-    (copy,) = (tmp_path / "backups").glob("*.sqlite3")
+    copy = tmp_path / "manual.sqlite3"
+    h.backup(copy)
     h.delete(1)
     assert History(copy).get(1)["result"]["duration"] == 5
     with h._connection() as db:
@@ -106,4 +106,52 @@ def test_batch_cache(tmp_path, monkeypatch):
     choice = engine.tune(audio, Settings(), Event())
     assert choice.batch in (4, 8, 16)
     assert engine.tune(audio, Settings(), Event()) == choice
-    assert engine._infer.call_count == 3
+    assert engine._infer.call_count == 4
+    assert [call.args[2].batch for call in engine._infer.call_args_list] == [1, 4, 8, 16]
+    assert all(call.kwargs["calibration"] for call in engine._infer.call_args_list[1:])
+
+
+def test_calibration_sends_sixteen_explicit_clips(monkeypatch):
+    from types import SimpleNamespace
+
+    import faster_whisper
+
+    pipeline = Mock()
+    pipeline.transcribe.return_value = ([], SimpleNamespace(language="ru"))
+    monkeypatch.setattr(faster_whisper, "BatchedInferencePipeline", lambda **kwargs: pipeline)
+    engine = transcription.Engine()
+    engine._infer(range(90 * RATE), 0, Settings(batch=16), "ru", Mock(), Event(), calibration=True)
+    options = pipeline.transcribe.call_args.kwargs
+    clips = options["clip_timestamps"]
+    assert len(clips) == options["batch_size"] == 16
+    assert clips[0]["start"] == 0 and clips[-1]["end"] == 90
+    assert all(a["end"] == b["start"] for a, b in zip(clips, clips[1:]))
+
+
+def test_transcription_and_restart_do_not_create_backups(tmp_path, monkeypatch):
+    from src import storage
+
+    monkeypatch.setattr(storage, "DATA", tmp_path)
+    monkeypatch.setenv("LOCALWHISPER_HOME", str(tmp_path))
+    worker = Worker(History())
+    path = tmp_path / "sample.wav"
+    path.touch()
+    worker.engine = Mock()
+    worker.engine.run.return_value = dict(segments=[{"text": "done"}], batch=8, duration=1)
+    key, *_ = worker.process("transcribe", (str(path), Settings(), "", ""))
+    assert History().get(key)["result"]["segments"][0]["text"] == "done"
+    assert not (tmp_path / "database" / "backups").exists()
+
+
+def test_release_comparison_rejects_changed_setup(tmp_path):
+    from scripts.reproduce import ARTIFACTS, compare
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    for folder in (first, second):
+        folder.mkdir()
+        for name in ARTIFACTS:
+            (folder / name).write_bytes(b"stable")
+    compare(first, second)
+    (second / "LocalWhisper-Online-Setup-x64.exe").write_bytes(b"changed")
+    with pytest.raises(RuntimeError, match="Online-Setup"):
+        compare(first, second)

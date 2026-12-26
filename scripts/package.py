@@ -5,6 +5,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import zipfile
@@ -13,9 +14,33 @@ from pathlib import Path
 from src.core import VERSION
 
 
-def package():
-    root = Path(os.getenv("LW_DIST", "dist/LocalWhisper"))
-    release = Path("release/online")
+def locked_packages():
+    """Only describe dependencies of this release, excluding host tools."""
+    packages = {}
+    for line in Path("requirements-lock.txt").read_text("utf8").splitlines():
+        if line and not line.startswith("#"):
+            name, expected = line.split("==")
+            actual = importlib.metadata.version(name)
+            if actual != expected:
+                raise ValueError(f"{name}: expected {expected}, installed {actual}")
+            packages[name] = actual
+    return packages
+
+
+def revision():
+    sha = os.getenv("GITHUB_SHA")
+    if not sha:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        if subprocess.check_output(["git", "status", "--porcelain"], text=True).strip():
+            return sha + "-dirty"
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        raise ValueError("Invalid commit")
+    return sha
+
+
+def package(root=None, release=Path("release/online")):
+    root = root or Path(os.getenv("LW_DIST", "dist/LocalWhisper"))
+    locked_packages()
     release.mkdir(exist_ok=True, parents=True)
     exe = root / "LocalWhisper.exe"
     if not exe.exists():
@@ -103,7 +128,7 @@ def compile_setup(release, artifacts):
     compiler = (
         os.environ.get("ISCC") or shutil.which("ISCC.exe") or str(Path("build/inno/ISCC.exe").resolve())
     )
-    subprocess.run([compiler, "/Q", "packaging/setup.iss"], check=True)
+    subprocess.run([compiler, "/Q", f"/O{release.resolve()}", "packaging/setup.iss"], check=True)
     setup = release / "LocalWhisper-Online-Setup-x64.exe"
     if setup.stat().st_size > 15_000_000:
         raise ValueError("Unexpected embedded payload")
@@ -112,15 +137,16 @@ def compile_setup(release, artifacts):
         json.dumps(
             dict(
                 version=VERSION,
-                commit=os.getenv("GITHUB_SHA", "local"),
+                commit=revision(),
                 python=platform.python_version(),
-                packages={d.name: d.version for d in importlib.metadata.distributions()},
+                packages=locked_packages(),
                 payloads={p.name: digest(p) for p in artifacts},
             ),
             indent=2,
             sort_keys=True,
         ),
         "utf8",
+        newline="\n",
     )
     with (release / "SHA256SUMS.txt").open("w", encoding="ascii", newline="\n") as out:
         for item in [setup, *artifacts, manifest]:

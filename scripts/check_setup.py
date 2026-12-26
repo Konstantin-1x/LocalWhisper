@@ -12,7 +12,7 @@ from scripts.package import digest
 
 
 def check():
-    release = Path("release/online")
+    release = Path(os.getenv("LW_RELEASE", "release/online"))
     for line in (release / "SHA256SUMS.txt").read_text().splitlines():
         expected, name = line.split()
         if digest(release / name) != expected:

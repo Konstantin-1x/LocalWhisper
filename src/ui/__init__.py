@@ -875,7 +875,7 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(button("Экспорт всей истории SQLite…", self.export_history), 0, Qt.AlignLeft)
         description = label(
-            "До семи ежедневных копий в database/backups. Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет используется только для загрузки моделей.",
+            "Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет используется только для загрузки моделей.",
             "muted",
         )
         description.setWordWrap(True)
@@ -965,7 +965,8 @@ class MainWindow(QMainWindow):
                 self.state.setText("Завершение обработки…")
 
     def tick(self):
-        g = gpu.snapshot()
+        device = self.device.currentData() or "cuda:0"
+        g = gpu.snapshot(int(device.partition(":")[2] or 0))
         self.gpu_name.setText((g["name"] or "GPU недоступен").replace("NVIDIA GeForce ", ""))
 
         def read(key):

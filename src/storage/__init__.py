@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
-from datetime import date
 from pathlib import Path
 
 from src.core import DATA, LEGACY
@@ -50,11 +48,6 @@ class History:
             db.execute("""CREATE TABLE IF NOT EXISTS segments (
                 job INTEGER REFERENCES jobs(id) ON DELETE CASCADE, pos INTEGER, payload TEXT NOT NULL,
                 PRIMARY KEY(job,pos)) WITHOUT ROWID""")
-        if database is None:
-            try:
-                self.daily_backup()
-            except (OSError, sqlite3.Error):
-                logging.exception("History backup failed")
 
     @contextmanager
     def _connection(self):
@@ -73,15 +66,6 @@ class History:
             with self._connection() as source, closing(sqlite3.connect(tmp)) as dest:
                 source.backup(dest)
             os.replace(tmp, destination)
-
-    def daily_backup(self):
-        folder = self.database.parent / "backups"
-        path = folder / f"history-{date.today()}.sqlite3"
-        if path.exists() or not self.list(limit=1):
-            return
-        self.backup(path)
-        for old in sorted(folder.glob("history-????-??-??.sqlite3"))[:-7]:
-            old.unlink()
 
     @staticmethod
     def _rows(db, key, rows):

@@ -66,13 +66,18 @@ class Engine:
             raise RuntimeError("CTranslate2 изменил устройство или точность")
         self.key, self.model = key, model
 
-    def _infer(self, audio, offset, settings, language, progress, cancel, partial=None):
+    def _infer(
+        self, audio, offset, settings, language, progress, cancel, partial=None, *, calibration=False
+    ):
         from faster_whisper import BatchedInferencePipeline
 
         pipeline = BatchedInferencePipeline(model=self.model)
         duration = len(audio) / RATE
         clips = None
-        if not settings.vad:
+        if calibration:
+            # Explicit clips prevent VAD from merging a 90 s probe into just three requests.
+            clips = [dict(start=i * duration / 16, end=(i + 1) * duration / 16) for i in range(16)]
+        elif not settings.vad:
             clips = [
                 dict(start=i / RATE, end=min(duration, i / RATE + 29))
                 for i in range(0, len(audio), 29 * RATE)
@@ -122,7 +127,13 @@ class Engine:
         profile = (
             str(self.key),
             platform.processor(),
-            snapshot()["name"],
+            "clips16-v1",
+            snapshot(int(settings.device.partition(":")[2] or 0))["name"]
+            if settings.device != "cpu"
+            else None,
+            settings.model,
+            settings.device,
+            settings.compute,
             settings.beam,
             settings.words,
             settings.vad,
@@ -133,6 +144,15 @@ class Engine:
         target = SETTINGS_DIR / f"batch-{key}.txt"
         if target.exists() and (value := target.read_text().strip()) in {"4", "8", "16"}:
             return replace(settings, batch=int(value))
+        # Warm up the decoder outside the timed runs.
+        self._infer(
+            audio[: 15 * RATE],
+            0,
+            replace(settings, batch=1, vad=False),
+            settings.language,
+            lambda _: None,
+            cancel,
+        )
         timings = []
         for size in (4, 8, 16):
             if cancel.is_set():
@@ -141,7 +161,13 @@ class Engine:
             try:
                 start = perf_counter()
                 parts, _ = self._infer(
-                    audio[: 90 * RATE], 0, sample, settings.language, lambda _: None, cancel
+                    audio[: 90 * RATE],
+                    0,
+                    sample,
+                    settings.language,
+                    lambda _: None,
+                    cancel,
+                    calibration=True,
                 )
                 if parts:
                     timings.append((perf_counter() - start, size))
@@ -178,8 +204,10 @@ class Engine:
 
         if cancel.is_set():
             raise Cancelled()
-        self.load(settings)
         resume = resume or {}
+        if resume.get("batch"):
+            settings = replace(settings, batch=resume["batch"])
+        loaded = False
         segments = resume.get("segments", []).copy()
         language = resume.get("language", settings.language)
         boundary = resume.get("duration", 0)
@@ -189,19 +217,22 @@ class Engine:
         for offset, audio, total in windows(path, cancel):
             duration = offset + len(audio) / RATE
 
-            if pcm is not None:
-                pcm.write(audio)
             if checkpoint:
                 if rms is None:
                     rms = Peaks(total or duration)
                 rms.add(audio)
             if boundary:
                 if duration <= boundary + 0.5 / RATE:
+                    if pcm is not None:
+                        pcm.write(audio)
                     progress(duration, max(duration, total))
                     if abs(duration - boundary) < 0.5 / RATE:
                         boundary = 0
                     continue
                 raise RuntimeError("Изменились границы аудио. Запустите обработку заново.")
+            if not loaded:
+                self.load(settings)
+                loaded = True
             if settings.calibrate and not tuned:
                 settings = self.tune(audio, settings, cancel)
                 tuned = True
@@ -234,6 +265,8 @@ class Engine:
                 checkpoint(
                     dict(segments=segments, duration=duration, language=language, batch=settings.batch)
                 )
+            if pcm is not None:
+                pcm.write(audio)
             tick(duration)
         if boundary:
             raise RuntimeError("Исходная запись стала короче")

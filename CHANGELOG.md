@@ -1,5 +1,11 @@
 # Изменения
 
+## 0.9.0-rc.5
+
+- Compare two clean builds and block publication on any mismatch. Isolate the pinned Windows release environment.
+- Warm up the selected device, then compare batch sizes on 16 explicit audio clips.
+- Keep history export manual and avoid loading Whisper when retrying only speaker separation.
+
 ## 0.9.0-rc.4
 
 - Online Setup downloads verified application and optional CUDA payloads. Select models during installation.
