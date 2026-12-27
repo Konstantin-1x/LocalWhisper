@@ -5,9 +5,10 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from src.core import DATA, VERSION
 from src.gpu import runtime
@@ -21,6 +22,82 @@ def wait(test, seconds=90):
         loop = QEventLoop()
         QTimer.singleShot(50, loop.quit)
         loop.exec()
+
+
+def verify_result_routes(w, path, segments, report):
+    """Exercise the same controls as users, then inspect the visible editor."""
+    key = w.last_key
+    passed = report["result_routes"] = []
+
+    def click(widget):
+        QTest.qWait(35)
+        assert widget.isVisible() and widget.isEnabled(), widget.text()
+        QTest.mouseClick(widget, Qt.LeftButton)
+        QTest.qWait(35)
+
+    def check(route):
+        QTest.qWait(50)
+        view = w.editor.view
+        assert view.isVisible() and w.editor.key == key, route
+        assert view.model().rowCount() == len(segments), route
+        for i in {0, len(segments) - 1}:
+            assert view.model().index(i, 2).data() == segments[i]["text"], route
+        passed.append(route)
+
+    def double(table):
+        pos = table.visualItemRect(table.item(0, 0)).center()
+        assert table.viewport().rect().contains(pos)
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
+        QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
+
+    click(w.open_last)
+    check("home")
+    click(w.nav[1])
+    click(w.open_queue)
+    check("queue-button")
+    click(w.nav[1])
+    double(w.tasks)
+    check("queue-double-click")
+    click(w.nav[2])
+    click(next(b for b in w.history_actions.findChildren(QPushButton) if b.text() == "Открыть"))
+    check("history-button")
+    click(w.nav[2])
+    double(w.log)
+    check("history-double-click")
+    click(w.nav[2])
+
+    def choose_open():
+        menu = QApplication.activePopupWidget()
+        if menu:
+            for action in menu.actions():
+                if action.text() == "Открыть":
+                    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+                    return
+            menu.close()
+
+    viewport = w.log.viewport()
+    pos = w.log.visualItemRect(w.log.item(0, 0)).center()
+    guard = QTimer()
+    guard.setSingleShot(True)
+    guard.timeout.connect(
+        lambda: QApplication.activePopupWidget() and QApplication.activePopupWidget().close()
+    )
+    guard.start(3000)
+    QTimer.singleShot(80, choose_open)
+    QApplication.sendEvent(
+        viewport, QContextMenuEvent(QContextMenuEvent.Mouse, pos, viewport.mapToGlobal(pos))
+    )
+    guard.stop()
+    check("history-menu")
+    click(w.nav[0])
+    w.add_files([str(path)])
+    QTest.qWait(50)
+    QTest.mouseClick(
+        w.files.viewport(), Qt.LeftButton, pos=w.files.visualItemRect(w.files.item(0, 0)).center()
+    )
+    click(w.remove)
+    double(w.recent)
+    check("recent-double-click")
 
 
 def verify(w):
@@ -96,11 +173,11 @@ def verify(w):
             w.add_files([str(path)])
             wait(lambda: bool(w.selected))
             start = time.monotonic()
-            w.start.click()
+            QTest.mouseClick(w.start, Qt.LeftButton)
             wait(lambda: not w.active, 1200)
             if not w.last_key:
                 raise RuntimeError(w.state.text())
-            w.open_last.click()
+            elapsed = time.monotonic() - start
             result = w.history.get(w.last_key)["result"]
             segments = result["segments"]
             assert segments and any(s.get("words") for s in segments)
@@ -113,7 +190,7 @@ def verify(w):
                 segments=len(segments),
                 exports=len(FORMATS),
                 duration=result["duration"],
-                elapsed=time.monotonic() - start,
+                elapsed=elapsed,
                 offline_guard=True,
             )
             save()
@@ -135,6 +212,8 @@ def verify(w):
             w.color.setCurrentIndex(0)
             grab(f"{width}-light")
             w.color.setCurrentIndex(1)
+        if "--media" in sys.argv:
+            verify_result_routes(w, path, segments, report)
         report.update(ok=True, dpr=w.devicePixelRatioF(), sizes=sizes)
         return 0
     except Exception as exc:

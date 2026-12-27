@@ -194,6 +194,167 @@ class DesktopTests(unittest.TestCase):
             bench.restore_report(invalid)
         self.assertEqual(len(bench.rows), 48)
 
+    def test_navigation_all_sections_by_mouse(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QPushButton
+
+        w = self.win
+        for width in (1280, 900):
+            w.resize(width, 720)
+            QTest.qWait(50)
+            for i, control in enumerate(
+                (
+                    w.preset,
+                    w.tasks,
+                    w.history_search,
+                    w.models_page.grid,
+                    w.bench.media,
+                    w.color,
+                    w.editor,
+                )
+            ):
+                with self.subTest(width=width, page=i):
+                    self.assertTrue(w.nav[i].isVisible())
+                    QTest.mouseClick(w.nav[i], Qt.LeftButton)
+                    QTest.qWait(30)
+                    self.assertTrue(control.isVisible())
+                    self.assertTrue(w.nav[i].isChecked())
+            browse = next(b for b in w.editor.findChildren(QPushButton) if b.text() == "Открыть историю")
+            QTest.mouseClick(browse, Qt.LeftButton)
+            self.assertTrue(w.history_search.isVisible())
+
+    def test_queue_open_without_prior_selection(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QPushButton
+
+        from scripts.verify_app import wait
+
+        w = self.win
+
+        def click(widget):
+            QTest.mouseClick(widget, Qt.LeftButton)
+
+        paths = [self.root / f"{n}.wav" for n in range(2)]
+        for path in paths:
+            path.touch()
+
+        def recognize(path, *args, **kwargs):
+            return dict(
+                duration=2,
+                batch=2,
+                language="ru",
+                segments=[dict(start=0, end=1, text=Path(path).name, words=[])],
+            )
+
+        w.add_files(list(map(str, paths)))
+        with (
+            patch("src.models.installed", return_value=True),
+            patch("src.transcription.Engine.run", side_effect=recognize),
+        ):
+            click(w.start)
+            wait(lambda: not w.active, 10)
+        click(w.nav[1])
+        QTest.qWait(30)
+        action = next(b for b in w.findChildren(QPushButton) if b.text() == "Открыть результат")
+        click(action)
+        self.assertEqual(w.stack.currentIndex(), 6)
+        self.assertEqual(w.editor.model.segments[0]["text"], "1.wav")
+        click(w.nav[1])
+        QTest.mouseClick(
+            w.tasks.viewport(), Qt.LeftButton, pos=w.tasks.visualItemRect(w.tasks.item(0, 0)).center()
+        )
+        click(action)
+        self.assertEqual(w.editor.model.segments[0]["text"], "0.wav")
+
+        click(w.nav[2])
+        w.log.selectRow(1)
+        from PySide6.QtWidgets import QMessageBox
+
+        with patch("src.ui.QMessageBox.question", return_value=QMessageBox.Yes):
+            click(next(b for b in w.history_actions.findChildren(QPushButton) if b.text() == "Удалить"))
+        click(w.nav[1])
+        self.assertFalse(action.isEnabled())
+        self.assertEqual(w.tasks.item(0, 2).text(), "Удалено из истории")
+        self.assertTrue(paths[0].exists())
+
+    def test_queue_unfinished_cancelled_and_failed(self):
+        from threading import Event
+
+        from PySide6.QtCore import Qt
+
+        from scripts.verify_app import wait
+
+        w = self.win
+        entered, release = Event(), Event()
+
+        def fail(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            raise RuntimeError("Ошибка декодирования")
+
+        paths = [self.root / f"bad{i}.wav" for i in range(2)]
+        for path in paths:
+            path.touch()
+        w.add_files(list(map(str, paths)))
+        with (
+            patch("src.models.installed", return_value=True),
+            patch("src.transcription.Engine.run", side_effect=fail),
+        ):
+            QTest.mouseClick(w.start, Qt.LeftButton)
+            wait(entered.is_set, 5)
+            QTest.mouseClick(w.nav[1], Qt.LeftButton)
+            try:
+                for i in (0, 1):
+                    QTest.mouseClick(
+                        w.tasks.viewport(),
+                        Qt.LeftButton,
+                        pos=w.tasks.visualItemRect(w.tasks.item(i, 0)).center(),
+                    )
+                    self.assertFalse(w.open_queue.isEnabled())
+                from PySide6.QtWidgets import QPushButton
+
+                cancel = next(
+                    b
+                    for b in w.findChildren(QPushButton)
+                    if b.text() == "Отменить выбранную" and b.isVisible()
+                )
+                QTest.mouseClick(cancel, Qt.LeftButton)
+                self.assertEqual(w.tasks.item(1, 2).text(), "Отменено")
+                self.assertFalse(w.open_queue.isEnabled())
+            finally:
+                release.set()
+                wait(lambda: not w.active, 10)
+        self.assertEqual(w.tasks.item(0, 2).text(), "Ошибка")
+        w.tasks.selectRow(0)
+        self.assertFalse(w.open_queue.isEnabled())
+
+    def test_result_routes_in_ci(self):
+        from PySide6.QtCore import Qt
+
+        from scripts.verify_app import verify_result_routes, wait
+
+        w = self.win
+        path = self.root / "example.wav"
+        path.touch()
+        segments = [
+            dict(start=0, end=1, text="Начало", words=[]),
+            dict(start=1, end=2, text="Конец", words=[]),
+        ]
+        w.add_files([str(path)])
+        self.assertFalse(w.open_queue.isEnabled())
+        with (
+            patch("src.models.installed", return_value=True),
+            patch(
+                "src.transcription.Engine.run",
+                return_value=dict(duration=2, batch=2, language="ru", segments=segments),
+            ),
+        ):
+            QTest.mouseClick(w.start, Qt.LeftButton)
+            wait(lambda: not w.active, 10)
+        report = {}
+        verify_result_routes(w, path, segments, report)
+        self.assertEqual(len(set(report["result_routes"])), 7)
+
     def test_batch_history_editor(self):
         win = self.win
         paths = [self.root / f"тест {i}.wav" for i in range(2)]

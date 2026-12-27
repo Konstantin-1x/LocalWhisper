@@ -312,7 +312,7 @@ class Editor(QWidget):
 
     def open(self, key):
         if not self.save():
-            return
+            return False
         rec = self.history.get(key)
         self.reset()
         self.key = key
@@ -346,6 +346,7 @@ class Editor(QWidget):
         if self.model.segments:
             self.view.setCurrentIndex(self.model.index(0, 2))
         self.actions()
+        return True
 
     def actions(self, *_):
         if self.model is None:

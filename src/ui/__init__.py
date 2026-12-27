@@ -291,6 +291,8 @@ class MainWindow(QMainWindow):
             return
         if i == 0:
             self.refresh_recent()
+        elif i == 1:
+            self.sync_queue_result(select_latest=True)
         elif i == 2:
             self.refresh_history()
         elif i == 3:
@@ -798,24 +800,60 @@ class MainWindow(QMainWindow):
         layout = column(page)
         self.tasks = table(["Файл", "Модель", "Состояние"])
         layout.addWidget(self.tasks)
-        self.tasks.cellDoubleClicked.connect(lambda *_: self.queue_result())
+        self.open_queue = button("Открыть результат", self.queue_result)
+        self.tasks.itemSelectionChanged.connect(self.sync_queue_result)
+        self.tasks.cellDoubleClicked.connect(lambda i, _: self.open_queue_row(i))
+        self.sync_queue_result()
         self.cancel_all = button("Отменить всё", self.clear_queue)
         layout.addLayout(
             row(
                 self.cancel_all,
                 button("Отменить выбранную", self.cancel_selected),
                 None,
-                button("Открыть результат", self.queue_result),
+                self.open_queue,
             )
         )
         return page
 
+    def queue_key(self, i):
+        item = self.tasks.item(i, 2) if i >= 0 else None
+        return item.data(Qt.UserRole) if item else None
+
+    def sync_queue_result(self, *, select_latest=False):
+        rows = self.tasks.selectionModel().selectedRows()
+        if not rows and select_latest:
+            for i in reversed(range(self.tasks.rowCount())):
+                if self.queue_key(i):
+                    self.tasks.selectRow(i)
+                    return
+        ready = bool(rows and self.queue_key(rows[0].row()))
+        self.open_queue.setEnabled(ready)
+        self.open_queue.setToolTip(
+            "Открыть выбранную расшифровку" if ready else "Выберите готовую запись в очереди"
+        )
+
     def queue_result(self):
-        i = self.tasks.currentRow()
-        if i >= 0:
-            key = self.tasks.item(i, 2).data(Qt.UserRole)
-            if key:
-                self.open_result(key=key)
+        rows = self.tasks.selectionModel().selectedRows()
+        if rows:
+            self.open_queue_row(rows[0].row())
+
+    def open_queue_row(self, i):
+        key = self.queue_key(i)
+        if key:
+            self.open_result(key=key)
+
+    def forget_result(self, key):
+        if self.last_key == key:
+            self.result_actions(False)
+            self.last_key = None
+        for i in range(self.tasks.rowCount()):
+            if self.queue_key(i) == key:
+                item = self.tasks.item(i, 2)
+                item.setData(Qt.UserRole, None)
+                item.setText("Удалено из истории")
+                item.setToolTip(item.text())
+        self.sync_queue_result()
+        self.refresh_recent()
 
     def clear_queue(self):
         for i, *_ in self.pending:
@@ -1028,10 +1066,12 @@ class MainWindow(QMainWindow):
             if self.active and self.history.incomplete(key or self.last_key):
                 self.report_problem("Дождитесь окончания обработки перед редактированием черновика.")
                 return
-            self.editor.open(key or self.last_key)
+            if self.editor.open(key or self.last_key) is False:
+                return
             self.nav[6].show()
             self.show_page(6)
         except KeyError:
+            self.forget_result(key or self.last_key)
             QMessageBox.information(self, "История", "Эта запись уже удалена.")
 
     def open_history(self):
@@ -1054,10 +1094,8 @@ class MainWindow(QMainWindow):
                 return
             if getattr(self.editor, "key", None) == key:
                 self.editor.reset()
-            if self.last_key == key:
-                self.result_actions(False)
-                self.last_key = None
             self.history.delete(key)
+            self.forget_result(key)
             self.refresh_history()
 
     def resume_job(self):
@@ -1450,6 +1488,7 @@ class MainWindow(QMainWindow):
                 self.elapsed_media = self.total = duration
                 self.update_metrics()
                 item.setData(Qt.UserRole, self.last_key)
+                self.sync_queue_result(select_latest=self.stack.currentIndex() == 1)
                 status = "Сохранено в истории"
                 self.result_actions(True)
                 self.bar.setValue(100)
