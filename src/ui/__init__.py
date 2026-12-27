@@ -154,7 +154,10 @@ class MainWindow(QMainWindow):
         self.gpu_name = label("", "small")
         self.cuda = label("Проверка CUDA…", "small")
         self.gpu_info = label("", "small")
-        status = row(self.app_status, None, self.gpu_name, self.cuda, self.gpu_info)
+        self.install_cuda = button("Скачать и установить CUDA", self.cuda_action, "link")
+        self.install_cuda.hide()
+        self.cuda_ready = None
+        status = row(self.app_status, None, self.gpu_name, self.cuda, self.install_cuda, self.gpu_info)
         status.setContentsMargins(INSET, 0, INSET, 0)
         status.setSpacing(INSET)
         footer.setLayout(status)
@@ -200,7 +203,31 @@ class MainWindow(QMainWindow):
             for b in self.nav:
                 b.setFixedHeight(34)
 
+    def cuda_action(self):
+        if self.active == "cuda":
+            self.cancel()
+            self.install_cuda.setEnabled(False)
+            return
+        if self.active or self.models_page.busy():
+            self.report_problem("Дождитесь завершения текущей задачи.")
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Установка CUDA",
+                "Скачать библиотеки NVIDIA с GitHub (1,23 ГиБ)? Для установки нужно 3,4 ГБ свободного места.",
+            )
+            == QMessageBox.Yes
+        ):
+            self.install_cuda.setText("Отменить")
+            self.dispatch("cuda")
+
     def hardware(self, info):
+        self.cuda_ready = info["cuda"]
+        missing = info.get("missing", False) and info.get("count", 0) > 0
+        self.install_cuda.setVisible(missing)
+        self.install_cuda.setEnabled(True)
+        self.install_cuda.setText("Скачать и установить CUDA")
         for index in range(1, info.get("count", 1)):
             if self.device.findData(f"cuda:{index}") < 0:
                 self.device.addItem(f"CUDA {index}", f"cuda:{index}")
@@ -211,10 +238,19 @@ class MainWindow(QMainWindow):
             self.device.setCurrentIndex(
                 max(0, self.device.findData(self.prefs.value("device", "cuda:0")))
             )
-        if not info["cuda"] and not self.prefs.contains("device") and not self.active:
+        for i in range(self.device.count()):
+            if self.device.itemData(i) != "cpu":
+                self.device.model().item(i).setEnabled(info["cuda"])
+        if not info["cuda"]:
             self.device.setCurrentIndex(self.device.findData("cpu"))
             self.advanced.show()
-        self.cuda.setText("CUDA доступна" if info["cuda"] else "CUDA недоступна")
+        self.cuda.setText(
+            "CUDA доступна"
+            if info["cuda"]
+            else "CPU"
+            if missing or not info.get("name")
+            else "CUDA недоступна"
+        )
         self.cuda.setObjectName("success" if info["cuda"] else "warning")
         self.cuda.setToolTip(info.get("error") or ", ".join(info.get("compute", [])))
         self.cuda.style().polish(self.cuda)
@@ -262,6 +298,9 @@ class MainWindow(QMainWindow):
             b.setChecked(n == i)
 
     def show_active(self):
+        if self.active == "cuda":
+            self.install_cuda.setFocus()
+            return
         self.show_page({"download": 3, "benchmark": 4}.get(self.active, 1))
 
     def home(self):
@@ -597,6 +636,9 @@ class MainWindow(QMainWindow):
         self.set_files(saved)
 
     def enqueue(self):
+        if self.active == "cuda":
+            self.report_problem("Дождитесь завершения установки CUDA или отмените её.")
+            return
         if self.models_page.busy():
             self.report_problem("Завершите операцию с моделями перед началом обработки.")
             return
@@ -816,6 +858,8 @@ class MainWindow(QMainWindow):
             self.editor.reset()
         record = self.history.get(row["id"])
         settings = Settings(**record["settings"])
+        if self.cuda_ready is False and settings.device.startswith("cuda"):
+            settings.device, settings.compute, settings.calibrate = "cpu", "int8", False
         if not self.ready([settings.model] + (["speaker"] if settings.diarize else [])):
             return
         i = self.tasks.rowCount()
@@ -875,7 +919,7 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(button("Экспорт всей истории SQLite…", self.export_history), 0, Qt.AlignLeft)
         description = label(
-            "Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет используется только для загрузки моделей.",
+            "Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет нужен для загрузки моделей, их каталога и библиотек CUDA.",
             "muted",
         )
         description.setWordWrap(True)
@@ -909,7 +953,8 @@ class MainWindow(QMainWindow):
     def apply_result(self, config):
         self.manual()
         self.model.setCurrentText(config["model"])
-        self.device.setCurrentIndex(0)
+        if self.cuda_ready is not False:
+            self.device.setCurrentIndex(0)
         self.auto_batch.setChecked(False)
         self.compute.setCurrentIndex(self.compute.findData(config["compute"]))
         self.lang.setCurrentIndex(self.lang.findData(config["language"]))
@@ -923,6 +968,9 @@ class MainWindow(QMainWindow):
             self.toggle_options()
 
     def start_bench(self, path, ref, options):
+        if self.cuda_ready is False:
+            self.report_problem("Для тестирования нужна доступная CUDA.")
+            return False
         if self.active or self.models_page.busy():
             QMessageBox.information(self, "Занято", "Дождитесь завершения текущей задачи.")
             return False
@@ -934,9 +982,12 @@ class MainWindow(QMainWindow):
     def dispatch(self, kind, *args):
         self.active = kind
         self.busy.setText(
-            {"transcribe": "Расшифровка", "download": "Загрузка модели", "benchmark": "Тестирование"}[
-                kind
-            ]
+            {
+                "cuda": "Установка CUDA",
+                "transcribe": "Расшифровка",
+                "download": "Загрузка модели",
+                "benchmark": "Тестирование",
+            }[kind]
             + "  →"
         )
         self.busy.show()
@@ -956,6 +1007,9 @@ class MainWindow(QMainWindow):
             return
         done, total = values
         percent = min(100, int(done * 100 / total)) if total else 0
+        if self.active == "cuda":
+            self.cuda.setText(f"Установка CUDA {percent}%")
+            return
         if self.active == "transcribe":
             self.elapsed_media, self.total = done, total
             self.percent.setText(f"{percent} %")
@@ -967,11 +1021,12 @@ class MainWindow(QMainWindow):
     def tick(self):
         device = self.device.currentData() or "cuda:0"
         g = gpu.snapshot(int(device.partition(":")[2] or 0))
-        self.gpu_name.setText((g["name"] or "GPU недоступен").replace("NVIDIA GeForce ", ""))
+        self.gpu_name.setText((g["name"] or "").replace("NVIDIA GeForce ", ""))
 
         def read(key):
             return str(g[key]) if g[key] is not None else "—"
 
+        self.gpu_info.setVisible(bool(g["name"]))
         self.gpu_info.setText(
             f"VRAM  {read('used')} / {read('total')} МиБ      GPU  {read('util')} %      {read('temp')} °C"
         )
@@ -999,7 +1054,20 @@ class MainWindow(QMainWindow):
         self.active = None
         self.busy.hide()
         status = "Отменено" if cancelled else "Ошибка" if error else "Готово"
-        if kind == "benchmark":
+        if kind == "cuda":
+            self.install_cuda.setEnabled(True)
+            self.install_cuda.setText("Скачать и установить CUDA")
+            self.cuda.setText("CPU")
+            if result:
+                self.hardware(result)
+                if result["cuda"]:
+                    self.device.setCurrentIndex(0)
+                    self.prefs.setValue("device", "cuda:0")
+                else:
+                    error = "Библиотеки установлены. Перезапустите LocalWhisper. " + result.get(
+                        "error", ""
+                    )
+        elif kind == "benchmark":
             self.bench.finish(result)
         else:
             item = self.tasks.item(self.index, 2)

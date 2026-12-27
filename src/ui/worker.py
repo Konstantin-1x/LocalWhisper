@@ -36,6 +36,20 @@ class Worker(QThread):
             self.progress.emit(args)
 
     def process(self, kind, args):
+        if kind == "cuda":
+            import sys
+
+            from src.core import RUNTIME_DIR, register_cuda
+            from src.gpu.installer import install
+
+            if not getattr(sys, "frozen", False):
+                raise RuntimeError(
+                    "Для запуска из исходников установите зависимости из requirements-lock.txt."
+                )
+            self.release()
+            install(RUNTIME_DIR, self.report, self.cancel)
+            register_cuda(RUNTIME_DIR)
+            return gpu.runtime()
         if kind == "benchmark":
             self.release()
             from src.benchmark import run
@@ -54,15 +68,19 @@ class Worker(QThread):
         previous = self.history.get(key)["result"] if key is not None else None
         if previous and previous.get("source") != source:
             raise ValueError("Исходная запись изменилась. Начните новую расшифровку.")
+        if previous and previous.get("export"):
+            output = previous["export"]["folder"]
+            fmt = previous["export"]["format"]
         count = len(previous["segments"]) if previous else 0
 
         def checkpoint(data):
             nonlocal key, count
             if fingerprint(path) != source:
                 raise ValueError("Исходная запись изменилась во время распознавания")
-            key = self.history.save(
-                path, asdict(settings), dict(data, source=source), key=key, state="partial", start=count
-            )
+            meta = dict(data, source=source)
+            if output:
+                meta["export"] = {"folder": str(output), "format": fmt}
+            key = self.history.save(path, asdict(settings), meta, key=key, state="partial", start=count)
             count = len(data["segments"])
 
         data = self.engine.run(
@@ -83,6 +101,12 @@ class Worker(QThread):
         if output:
             try:
                 destination = Path(output)
+                if (
+                    not destination.is_absolute()
+                    or str(destination).startswith("\\\\")
+                    or fmt not in FORMATS
+                ):
+                    raise ValueError("Проверьте папку и формат экспорта.")
                 destination.mkdir(parents=True, exist_ok=True)
                 stem, ext = Path(path).stem, FORMATS[fmt]
                 dest = destination / f"{stem}.{ext}"

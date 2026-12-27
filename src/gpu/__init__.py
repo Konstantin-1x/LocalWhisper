@@ -68,10 +68,11 @@ def runtime():
         if not data["count"]:
             raise RuntimeError("Нет доступного устройства CUDA. Проверьте драйвер NVIDIA.")
         if os.name == "nt":
-            for name in ("cudart64_12.dll", "cublas64_12.dll", "cudnn64_9.dll"):
+            for name in ("cudart64_12.dll", "cublasLt64_12.dll", "cublas64_12.dll", "cudnn64_9.dll"):
                 try:
                     ctypes.WinDLL(name)
                 except OSError as exc:
+                    data["missing"] = True
                     raise RuntimeError(f"{name}: {exc}") from exc
         data["compute"] = sorted(ct.get_supported_compute_types("cuda", 0))
         if "float16" not in data["compute"]:

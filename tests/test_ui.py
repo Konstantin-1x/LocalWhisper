@@ -36,6 +36,17 @@ class DesktopTests(unittest.TestCase):
         self.win.show()
         QTest.qWait(50)
 
+    def test_cuda_recovery(self):
+        w = self.win
+        w.prefs.setValue("device", "cuda:0")
+        w.hardware(dict(cuda=False, count=1, missing=True))
+        self.assertEqual(w.device.currentData(), "cpu")
+        self.assertTrue(w.install_cuda.isVisible())
+        w.hardware(dict(cuda=False, count=0))
+        self.assertFalse(w.install_cuda.isVisible())
+        w.hardware(dict(cuda=True, count=1))
+        self.assertTrue(w.device.model().item(0).isEnabled())
+
     def test_pages_and_chart(self):
         win = self.win
         for page in (1, 2, 3, 5, 0, 4):

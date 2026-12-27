@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = (
     Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
 )
-VERSION = "0.9.0-rc.5"
+VERSION = "0.9.0-rc.6"
 LEGACY = ROOT / "data"
 DATA = Path(
     os.environ.get("LOCALWHISPER_HOME")
@@ -96,8 +96,14 @@ class Settings:
 
 os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1")
 _handles = []
-if os.name == "nt":
-    for base in (Path(sys.prefix) / "Lib" / "site-packages", Path(getattr(sys, "_MEIPASS", ROOT))):
+
+
+def register_cuda(base):
+    if os.name == "nt":
         for d in (base / "nvidia").glob("*/bin"):
             _handles.append(os.add_dll_directory(str(d)))
             os.environ["PATH"] = str(d) + os.pathsep + os.environ["PATH"]
+
+
+RUNTIME_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.prefix) / "Lib" / "site-packages"))
+register_cuda(RUNTIME_DIR)

@@ -81,11 +81,14 @@ class Wizard(QDialog):
             description += f"  ·  {total:,} МиБ"
         if self.ready:
             description += "  ·  CUDA и CTranslate2 доступны"
-        else:
+        elif data.get("missing"):
             description += (
-                "\nПроверьте драйвер NVIDIA и переустановите приложение для восстановления DLL. "
-                "Для распознавания выберите CPU в расширенных параметрах.\n" + data["error"][:180]
+                "\nВыбран CPU. После настройки нажмите «Скачать и установить CUDA» внизу окна."
             )
+        elif data["name"]:
+            description += "\nВыбран CPU. Проверьте драйвер NVIDIA. " + data["error"][:180]
+        else:
+            description = "Распознавание на процессоре · CPU INT8"
         self.device.setText(description)
         self.recommended = (
             "large-v3"

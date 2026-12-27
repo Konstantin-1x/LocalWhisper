@@ -34,12 +34,21 @@ def test_partial_resume_and_diarization(tmp_path, monkeypatch):
         raise RuntimeError("interrupted")
 
     monkeypatch.setattr(transcription, "windows", broken)
-    args = (str(path), Settings(diarize=True), "", "")
+    destination = tmp_path / "export"
+    destination.mkdir()
+    (destination / "media.txt").write_text("keep")
+    args = (str(path), Settings(diarize=True), str(destination), "TXT · Чистый текст")
     with pytest.raises(RuntimeError, match="interrupted"):
         worker.process("transcribe", args)
     (row,) = history.list()
     assert row["state"] == "partial"
     key = row["id"]
+    history = History(tmp_path / "db")
+    restarted = Worker(history)
+    restarted.last = 0
+    restarted.engine = worker.engine
+    worker = restarted
+    args = (str(path), Settings(diarize=True), "", "")
     assert history.get(key)["result"]["duration"] == 1
     monkeypatch.setattr(transcription, "windows", lambda *_: iter([(0, audio, 2), (1, audio, 2)]))
 
@@ -67,6 +76,8 @@ def test_partial_resume_and_diarization(tmp_path, monkeypatch):
     assert worker.engine.load.call_count == 2
     assert worker.engine._infer.call_count == 2
     assert not history.incomplete(key)
+    assert (destination / "media.txt").read_text() == "keep"
+    assert (destination / "media (2).txt").read_text("utf-8-sig").split() == ["0", "1"]
     assert len(history.list()) == 1
     assert len(history.get(key)["result"]["segments"]) == 2
     from src.ui.editor_waveform import peaks

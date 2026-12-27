@@ -222,8 +222,14 @@ def verify(name, progress, cancel):
 
 
 def _fetch(spec, file, path, size, digest, done, total, progress, cancel):
+    url = f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{file}"
+    fetch_file(url, path, size, digest, done, total, progress, cancel)
+
+
+def fetch_file(url, path, size, digest, done, total, progress, cancel):
     import requests
 
+    file = path.name
     partial = path.with_name(file + ".part")
     if partial.is_symlink() or (partial.exists() and partial.stat().st_nlink > 1):
         raise OSError(f"Недопустимая ссылка на временный файл {file}")
@@ -235,7 +241,6 @@ def _fetch(spec, file, path, size, digest, done, total, progress, cancel):
         offset = 0
     if disk_usage(path.parent).free < size - offset:
         raise OSError("Недостаточно свободного места. Выберите другой каталог.")
-    url = f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{file}"
     headers = {"Range": f"bytes={offset}-"} if offset else {}
     with requests.get(url, headers=headers, stream=True, timeout=(10, 20)) as response:
         response.raise_for_status()

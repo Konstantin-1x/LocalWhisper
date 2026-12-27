@@ -43,6 +43,23 @@ def verify(w):
         w.show()
         report["runtime"] = runtime()
         save()
+        if "--check-cuda-install" in sys.argv:
+            from PySide6.QtWidgets import QMessageBox
+
+            wait(lambda: w.cuda_ready is not None)
+            assert w.install_cuda.isVisible() and not w.cuda_ready
+
+            def confirm():
+                dialog = QApplication.activeModalWidget()
+                if isinstance(dialog, QMessageBox):
+                    dialog.button(QMessageBox.Yes).click()
+
+            QTimer.singleShot(100, confirm)
+            w.install_cuda.click()
+            wait(lambda: not w.active, 180)
+            assert w.cuda_ready and w.device.currentData() == "cuda:0"
+            report["restored"] = runtime()
+            save()
         wizard = Wizard(w)
         wizard.show()
         wait(lambda: wizard.recommended is not None)
