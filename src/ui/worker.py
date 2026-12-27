@@ -18,6 +18,7 @@ from .widgets import EXTENSIONS
 
 
 class Worker(QThread):
+    phase = Signal(str)
     progress = Signal(object)
     done = Signal(object, str, bool)
     partial = Signal(object)
@@ -99,6 +100,7 @@ class Worker(QThread):
             partial=self.partial.emit,
             checkpoint=checkpoint,
             resume=previous,
+            phase=self.phase.emit,
         )
         if self.cancel.is_set():
             raise Cancelled()

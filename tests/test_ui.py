@@ -140,10 +140,21 @@ class DesktopTests(unittest.TestCase):
         w.hardware(dict(cuda=False, count=1, missing=True))
         self.assertEqual(w.device.currentData(), "cpu")
         self.assertTrue(w.install_cuda.isVisible())
+        w.save_options()
+        self.assertEqual(w.prefs.value("device"), "cuda:0")
         w.hardware(dict(cuda=False, count=0))
         self.assertFalse(w.install_cuda.isVisible())
         w.hardware(dict(cuda=True, count=1))
         self.assertTrue(w.device.model().item(0).isEnabled())
+        self.assertEqual(w.device.currentData(), "cuda:0")
+        w.auto_batch.setChecked(True)
+        w.device.setCurrentIndex(w.device.findData("cpu"))
+        self.assertFalse(w.auto_batch.isEnabled())
+        self.assertTrue(w.batch.isEnabled())
+        self.assertTrue(w.cpu_warning.isVisible())
+        w.cpu_warning.click()
+        self.assertEqual(w.device.currentData(), "cuda:0")
+        self.assertTrue(w.auto_batch.isEnabled())
 
     def test_pages_and_chart(self):
         win = self.win

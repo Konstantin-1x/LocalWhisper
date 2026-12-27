@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         self.prefs = QSettings(str(SETTINGS_DIR / "ui.ini"), QSettings.IniFormat)
         self.worker = Worker(self.history)
         self.worker.progress.connect(self.on_progress)
+        self.worker.phase.connect(self.on_phase)
         self.worker.partial.connect(self.show_partial)
         self.worker.done.connect(self.on_done)
         self.inspector = Inspector()
@@ -237,18 +238,15 @@ class MainWindow(QMainWindow):
         for index in range(1, info.get("count", 1)):
             if self.device.findData(f"cuda:{index}") < 0:
                 self.device.addItem(f"CUDA {index}", f"cuda:{index}")
-        if (
-            self.prefs.value("device", "cuda:0").startswith("cuda:")
-            and self.device.currentData() == "cuda:0"
-        ):
-            self.device.setCurrentIndex(
-                max(0, self.device.findData(self.prefs.value("device", "cuda:0")))
-            )
+        if info["cuda"]:
+            preferred = self.prefs.value("device", "cuda:0")
+            self.device.setCurrentIndex(max(0, self.device.findData(preferred)))
         for i in range(self.device.count()):
             if self.device.itemData(i) != "cpu":
                 self.device.model().item(i).setEnabled(info["cuda"])
         if not info["cuda"]:
             self.device.setCurrentIndex(self.device.findData("cpu"))
+        self.device_changed()
         self.cuda.setText(
             "CUDA доступна"
             if info["cuda"]
@@ -425,6 +423,14 @@ class MainWindow(QMainWindow):
         params.addWidget(self.mode_hint)
         self.model.currentTextChanged.connect(self.describe_mode)
         self.preset.currentIndexChanged.connect(self.describe_mode)
+        self.device = combo([("CUDA 0", "cuda:0"), ("CPU · INT8", "cpu")])
+        params.addLayout(field("Устройство", self.device))
+        self.cpu_warning = button(
+            "Выбран CPU · Перейти на видеокарту", lambda: self.device.setCurrentIndex(0), "link"
+        )
+        self.cpu_warning.setToolTip("На процессоре большие модели работают значительно медленнее.")
+        params.addWidget(self.cpu_warning)
+        self.cpu_warning.hide()
         self.diarize = QCheckBox("Разделить по спикерам")
         self.diarize.setToolTip("Если понадобится модель спикеров, перед загрузкой покажем её размер.")
         self.words = QCheckBox("Временные метки слов")
@@ -437,18 +443,14 @@ class MainWindow(QMainWindow):
         options = column(self.advanced)
         options.addLayout(field("Модель", self.model))
         self.compute = combo([("FP16", "float16"), ("INT8_FLOAT16", "int8_float16")])
-        self.device = combo([("CUDA 0", "cuda:0"), ("CPU · INT8", "cpu")])
-        self.auto_batch = QCheckBox("Автоподбор батча на первой записи")
+        self.auto_batch = QCheckBox("Автоподбор батча для видеокарты")
         self.auto_batch.setToolTip(
             "Сравнить 4, 8 и 16 на фрагменте до 90 с и запомнить самый быстрый вариант."
         )
-        options.addLayout(field("Устройство", self.device))
         options.addWidget(self.auto_batch)
         self.batch = combo([1, 2, 4, 8, 16, 32])
-        self.device.currentIndexChanged.connect(
-            lambda: self.compute.setEnabled(self.device.currentData() != "cpu")
-        )
-        self.auto_batch.toggled.connect(self.batch.setDisabled)
+        self.device.currentIndexChanged.connect(self.device_changed)
+        self.auto_batch.toggled.connect(self.device_changed)
         self.beam = Number(minimum=1, maximum=20)
         for widget, width in ((self.compute, 144), (self.batch, 58), (self.beam, 56)):
             widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -509,6 +511,13 @@ class MainWindow(QMainWindow):
                 item.setToolTip(rec["path"])
                 self.recent.setItem(i, j, item)
 
+    def device_changed(self):
+        cpu = self.device.currentData() == "cpu"
+        self.compute.setEnabled(not cpu)
+        self.auto_batch.setEnabled(not cpu)
+        self.batch.setEnabled(cpu or not self.auto_batch.isChecked())
+        self.cpu_warning.setVisible(cpu and bool(self.cuda_ready))
+
     def restore_options(self):
         index = self.prefs.value("preset", 1, type=int)
         if index < 0:
@@ -535,7 +544,9 @@ class MainWindow(QMainWindow):
         self.prefs.setValue("beam", self.beam.value())
         self.prefs.setValue("preset", self.preset.currentIndex())
         self.prefs.setValue("output", self.output.text())
-        self.prefs.setValue("device", self.device.currentData())
+        # Temporary fallback must not overwrite the preferred GPU.
+        if self.cuda_ready or self.device.currentData() != "cpu":
+            self.prefs.setValue("device", self.device.currentData())
         self.prefs.setValue("auto_batch", self.auto_batch.isChecked())
         self.prefs.sync()
 
@@ -704,7 +715,7 @@ class MainWindow(QMainWindow):
             language=self.lang.currentData(),
             compute="int8" if self.device.currentData() == "cpu" else self.compute.currentData(),
             device=self.device.currentData(),
-            calibrate=self.auto_batch.isChecked(),
+            calibrate=self.device.currentData() != "cpu" and self.auto_batch.isChecked(),
             hotwords=self.dictionary_terms(),
             batch=self.batch.currentData(),
             beam=self.beam.value(),
@@ -756,6 +767,7 @@ class MainWindow(QMainWindow):
     def next_job(self):
         if self.pending and not self.active and not self.closing:
             self.index, self.last_path, settings, output, fmt, *resume = self.pending.pop(0)
+            self.job_device = settings.device
             self.preview.clear()
             self.preview.show()
             self.bar.show()
@@ -771,8 +783,8 @@ class MainWindow(QMainWindow):
             self.output_link.hide()
             self.start_time = monotonic()
             self.elapsed_media = self.total = 0
-            self.state.setText(Path(self.last_path).name)
-            self.percent.setText("0 %")
+            self.state.setText("Подготовка аудио…")
+            self.percent.setText("")
             self.percent.show()
             self.bar.setValue(0)
             self.tasks.item(self.index, 2).setText("Подготовка…")
@@ -1316,6 +1328,13 @@ class MainWindow(QMainWindow):
             self.busy.setText("Отмена…")
             self.worker.cancel.set()
 
+    def on_phase(self, text):
+        if self.active == "transcribe":
+            device = "CPU" if self.job_device == "cpu" else self.job_device.upper()
+            self.state.setText(f"{text} · {device}")
+            self.state.setToolTip(self.last_path)
+            self.tasks.item(self.index, 2).setText(text)
+
     def on_progress(self, values):
         if self.active == "benchmark":
             self.bench.append(*values)
@@ -1339,7 +1358,9 @@ class MainWindow(QMainWindow):
                 self.state.setText("Завершение обработки…")
 
     def tick(self):
-        device = self.device.currentData() or "cuda:0"
+        device = (
+            self.job_device if self.active == "transcribe" else self.device.currentData() or "cuda:0"
+        )
         g = gpu.snapshot(int(device.partition(":")[2] or 0))
         self.gpu_name.setText((g["name"] or "").replace("NVIDIA GeForce ", ""))
 
@@ -1354,7 +1375,13 @@ class MainWindow(QMainWindow):
             f"VRAM  {read('used')} / {read('total')} МиБ      GPU  {read('util')} %      {read('temp')} °C"
         )
         if device == "cpu":
-            self.gpu_name.setText("Выбран CPU" if self.cuda_ready else "")
+            self.gpu_name.setText(
+                "Обработка на CPU"
+                if self.active == "transcribe"
+                else "Выбран CPU"
+                if self.cuda_ready
+                else ""
+            )
             self.gpu_name.setToolTip("")
         if self.models_page.busy():
             self.app_status.setText("Работа с моделями")
@@ -1367,6 +1394,9 @@ class MainWindow(QMainWindow):
 
     def update_metrics(self):
         elapsed = max(monotonic() - self.start_time, 0.001)
+        if not self.total:
+            self.metrics.setText(f"Прошло {clock(elapsed)}")
+            return
         speed = self.elapsed_media / elapsed
         eta = clock((self.total - self.elapsed_media) / speed) if speed else "—"
         media = f"{clock(self.elapsed_media)} / {clock(self.total)}    ·    {speed:.2f}×"

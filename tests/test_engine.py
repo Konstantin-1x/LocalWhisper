@@ -134,3 +134,18 @@ def test_hotwords(monkeypatch):
     for hints in ("", "Иван Петров, LocalWhisper"):
         tr.Engine()._infer(range(RATE), 0, Settings(hotwords=hints), "ru", Mock(), Event())
         assert pipeline.transcribe.call_args.kwargs["hotwords"] == (hints or None)
+
+
+def test_cpu_does_not_run_gpu_calibration(monkeypatch):
+    engine = tr.Engine()
+    monkeypatch.setattr(tr, "windows", lambda *_: iter([(0, range(90 * RATE), 90)]))
+    engine.load = Mock()
+    engine.tune = Mock()
+    engine._infer = Mock(return_value=([], "ru"))
+    phases = []
+    engine.run(
+        "x", Settings(device="cpu", compute="int8", calibrate=True), Mock(), Event(), phase=phases.append
+    )
+    engine.tune.assert_not_called()
+    engine._infer.assert_called_once()
+    assert phases[0] == "Подготовка аудио" and phases[-1] == "Распознавание речи"

@@ -115,7 +115,7 @@ class Engine:
             progress(offset + min(duration, s.end))
         return output, info.language
 
-    def tune(self, audio, settings, cancel):
+    def tune(self, audio, settings, cancel, phase=None):
         import hashlib
         import json
         import platform
@@ -146,6 +146,8 @@ class Engine:
         target = SETTINGS_DIR / f"batch-{key}.txt"
         if target.exists() and (value := target.read_text().strip()) in {"4", "8", "16"}:
             return replace(settings, batch=int(value))
+        if phase:
+            phase("Автоподбор · прогрев модели")
         # Warm up the decoder outside the timed runs.
         self._infer(
             audio[: 15 * RATE],
@@ -156,7 +158,9 @@ class Engine:
             cancel,
         )
         timings = []
-        for size in (4, 8, 16):
+        for step, size in enumerate((4, 8, 16), 1):
+            if phase:
+                phase(f"Автоподбор · тест {step} из 3")
             if cancel.is_set():
                 raise Cancelled()
             sample = replace(settings, batch=size)
@@ -186,7 +190,16 @@ class Engine:
         return replace(settings, batch=best)
 
     def run(
-        self, path, settings, progress, cancel, retry=True, partial=None, checkpoint=None, resume=None
+        self,
+        path,
+        settings,
+        progress,
+        cancel,
+        retry=True,
+        partial=None,
+        checkpoint=None,
+        resume=None,
+        phase=None,
     ):
         from contextlib import ExitStack
         from pathlib import Path
@@ -199,9 +212,11 @@ class Engine:
             if settings.diarize:
                 folder = stack.enter_context(TemporaryDirectory(dir=TEMP))
                 pcm = stack.enter_context((Path(folder) / "speech.pcm").open("wb"))
-            return self._run(path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm)
+            return self._run(
+                path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm, phase
+            )
 
-    def _run(self, path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm):
+    def _run(self, path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm, phase):
         from src.audio import Peaks, anchor
 
         if cancel.is_set():
@@ -219,6 +234,8 @@ class Engine:
         duration = 0
         # Speaker clustering needs the complete PCM. Only skip audio when it is not needed.
         seek = pcm is None and boundary >= 4 and resume.get("anchor")
+        if phase:
+            phase("Подготовка аудио")
         chunks = windows(path, cancel, resume=resume) if seek else windows(path, cancel)
         for offset, audio, total in chunks:
             if duration == 0:
@@ -250,11 +267,16 @@ class Engine:
                 audio = audio[round((boundary - offset) * RATE) :]
                 offset, boundary = boundary, 0
             if not loaded:
+                if phase:
+                    phase(f"Загрузка модели {settings.model}")
                 self.load(settings)
                 loaded = True
-            if settings.calibrate and not tuned:
-                settings = self.tune(audio, settings, cancel)
+            if not tuned:
+                if settings.calibrate and settings.device.startswith("cuda") and not resume.get("batch"):
+                    settings = self.tune(audio, settings, cancel, phase)
                 tuned = True
+                if phase:
+                    phase("Распознавание речи")
 
             def tick(done):
                 progress(done, max(duration, total))
@@ -350,6 +372,8 @@ class Engine:
         if segments and settings.diarize:
             from src.diarization import assign
 
+            if phase:
+                phase("Разделение по спикерам")
             pcm.close()
             assign(path, segments, cancel, prepared=pcm.name)
         progress(duration, duration)
