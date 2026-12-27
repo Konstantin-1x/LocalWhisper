@@ -7,7 +7,76 @@ from src.core import Cancelled
 RATE = 16000
 
 
-def windows(path, cancel, seconds=1200):
+def anchor(audio, offset, boundary):
+    """Hash the last second of decoded PCM before a checkpoint."""
+    from hashlib import sha256
+
+    end = round((boundary - offset) * RATE)
+    if end >= RATE:
+        return sha256(audio[end - RATE : end]).hexdigest()
+    return None
+
+
+class _SeekFailed(Exception):
+    pass
+
+
+def _seek_frames(media, track, cancel, second):
+    """Start on an integral second to preserve the resampler's phase."""
+    import av
+
+    if media.format.name not in ("wav", "flac") or track.start_time not in (0, None):
+        raise _SeekFailed
+    sr = track.codec_context.sample_rate
+    if not sr or not track.time_base:
+        raise _SeekFailed
+    media.seek(int((second - 1) / track.time_base), stream=track)
+    frames = media.decode(track)
+    for frame in frames:
+        if cancel.is_set():
+            raise Cancelled()
+        if frame.pts is None or not frame.time_base or frame.sample_rate != sr:
+            raise _SeekFailed
+        start = frame.pts * frame.time_base * sr
+        if start.denominator != 1:
+            raise _SeekFailed
+        skip = second * sr - int(start)
+        if skip < 0:
+            raise _SeekFailed
+        if skip >= frame.samples:
+            continue
+        if skip:
+            stride = 1 if frame.format.is_planar else len(frame.layout.channels)
+            frame = av.AudioFrame.from_ndarray(
+                frame.to_ndarray()[:, skip * stride :].copy(),
+                format=frame.format.name,
+                layout=frame.layout.name,
+            )
+            frame.sample_rate = sr
+        yield frame
+        yield from frames
+        return
+    raise _SeekFailed
+
+
+def windows(path, cancel, seconds=1200, *, resume=None):
+    if resume and resume.get("anchor") and resume["duration"] >= 4:
+        import av
+
+        stream = _windows(path, cancel, seconds, resume)
+        try:
+            first = next(stream)
+        except (StopIteration, _SeekFailed, av.FFmpegError, ValueError, OverflowError):
+            stream.close()
+        else:
+            yield first
+            del first
+            yield from stream
+            return
+    yield from _windows(path, cancel, seconds, None)
+
+
+def _windows(path, cancel, seconds, resume):
     import av
     import numpy as np
 
@@ -23,10 +92,25 @@ def windows(path, cancel, seconds=1200):
         )
         resample = av.AudioResampler(format="s16", layout="mono", rate=RATE)
         data = bytearray()
-        start = 0
+        start = round(resume["duration"] * RATE) if resume else 0
+        second = start // RATE - 2
+        verify = start - second * RATE if resume else 0
+        remaining = (
+            round(resume["window_end"] * RATE) - start if resume and resume.get("window_end") else 0
+        )
+        if not 0 <= remaining <= seconds * RATE:
+            raise _SeekFailed
+
+        def samples(count):
+            # Convert directly from the buffer and scale in place before yielding.
+            chunk = np.frombuffer(data, np.int16, count).astype("f")
+            chunk *= 1 / 32768
+            del data[: 2 * count]
+            return chunk
 
         def frames():
-            for frame in media.decode(track):
+            source_frames = _seek_frames(media, track, cancel, second) if resume else media.decode(track)
+            for frame in source_frames:
                 if cancel.is_set():
                     raise Cancelled()
                 frame.pts = None
@@ -35,6 +119,26 @@ def windows(path, cancel, seconds=1200):
 
         for frame in frames():
             data.extend(frame.to_ndarray().tobytes())
+            if verify:
+                if len(data) < 2 * verify:
+                    continue
+                prefix = (
+                    np.frombuffer(data[2 * (verify - RATE) : 2 * verify], np.int16).astype("f") / 32768
+                )
+                if anchor(prefix, 0, 1) != resume["anchor"]:
+                    raise _SeekFailed
+                del data[: 2 * verify]
+                verify = 0
+            if remaining:
+                if len(data) < 2 * remaining:
+                    continue
+                yield (
+                    start / RATE,
+                    samples(remaining),
+                    duration,
+                )
+                start += remaining
+                remaining = 0
             if len(data) >= seconds * RATE * 2:
                 # Cut near a pause within the last five seconds.
                 end = seconds * RATE
@@ -43,13 +147,14 @@ def windows(path, cancel, seconds=1200):
                 cut = int(end - 5 * RATE + 1600 * quiet + 800)
                 yield (
                     start / RATE,
-                    np.frombuffer(data[: 2 * cut], np.int16).astype("f") / 32768,
+                    samples(cut),
                     duration,
                 )
-                del data[: 2 * cut]
                 start += cut
+        if verify or remaining:
+            raise _SeekFailed
         if data:
-            yield start / RATE, np.frombuffer(data, np.int16).astype("f") / 32768, duration
+            yield start / RATE, samples(len(data) // 2), duration
         elif not start:
             raise ValueError("Пустая звуковая дорожка")
 

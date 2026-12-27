@@ -84,3 +84,40 @@ def test_model_resume(monkeypatch, tmp_path):
     models.download("small", Mock(), Event())
     assert request.call_count == 1 and request.call_args.kwargs["headers"] == {"Range": "bytes=2-"}
     assert (path / "x").read_bytes() == b"abcd"
+
+
+@pytest.mark.parametrize("ext", ["wav", "flac"])
+@pytest.mark.parametrize("channels,sr", [(1, 22050), (2, 48000)])
+def test_resume_exact_samples(tmp_path, ext, channels, sr):
+    import av
+    import numpy as np
+
+    from src.audio import anchor
+
+    path = tmp_path / ("seek." + ext)
+    data = np.random.default_rng(9).integers(-16000, 16000, (1, 37 * sr * channels), dtype=np.int16)
+    with av.open(str(path), "w") as output:
+        stream = output.add_stream("pcm_s16le" if ext == "wav" else "flac", rate=sr)
+        layout = "mono" if channels == 1 else "stereo"
+        stream.codec_context.layout = layout
+        frame = av.AudioFrame.from_ndarray(data, format="s16", layout=layout)
+        frame.sample_rate = sr
+        for packet in stream.encode(frame) + stream.encode():
+            output.mux(packet)
+    full = list(windows(path, Event(), seconds=12))
+    audio = np.concatenate([chunk for _, chunk, _ in full])
+    for timestamp in (full[2][0], full[2][0] + 2.375):
+        position = round(timestamp * RATE)
+        end = full[2][0] + len(full[2][1]) / RATE
+        marker = anchor(audio, 0, timestamp)
+        result = list(
+            windows(
+                path, Event(), seconds=12, resume=dict(duration=timestamp, anchor=marker, window_end=end)
+            )
+        )
+        assert result[0][0] == timestamp
+        assert len(result[0][1]) == round(end * RATE) - position
+        assert np.array_equal(np.concatenate([chunk for _, chunk, _ in result]), audio[position:])
+    fallback = list(windows(path, Event(), seconds=12, resume=dict(duration=timestamp, anchor="bad")))
+    assert fallback[0][0] == 0
+    assert np.array_equal(np.concatenate([chunk for _, chunk, _ in fallback]), audio)

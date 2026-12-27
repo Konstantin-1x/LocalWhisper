@@ -247,3 +247,30 @@ def test_cancel_before_first_timer(tmp_path, monkeypatch):
     (row,) = history.list()
     assert history.incomplete(row["id"])
     assert history.get(row["id"])["result"]["segments"][0]["text"] == "saved"
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_resume_seek_and_waveform(tmp_path, monkeypatch, verified):
+    import wave
+
+    from src.audio import anchor, fingerprint, windows
+
+    path = tmp_path / "record.wav"
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, RATE, 0, "NONE", ""))
+        out.writeframes(np.arange(12 * RATE, dtype=np.int16).tobytes())
+    monkeypatch.setattr(core, "DATA", tmp_path)
+    (tmp_path / "cache").mkdir()
+    _, samples, _ = next(windows(path, Event()))
+    engine = transcription.Engine()
+    engine.load = Mock()
+    engine._infer = Mock(return_value=([{"text": "new"}], "ru"))
+    marker = anchor(samples, 0, 8) if verified else "corrupt"
+    snapshot = dict(segments=[{"text": "old"}], duration=8, window_end=12, anchor=marker)
+    final = engine.run(path, Settings(), Mock(), Event(), checkpoint=Mock(), resume=snapshot)
+    assert [s["text"] for s in final["segments"]] == ["old", "new"]
+    chunk, offset = engine._infer.call_args.args[:2]
+    assert offset == 8 and np.array_equal(chunk, samples[8 * RATE :])
+    cache = tmp_path / "cache" / f"wave-{fingerprint(path)}.f32"
+    # Never publish the waveform for a partial suffix as the full waveform.
+    assert cache.exists() is not verified

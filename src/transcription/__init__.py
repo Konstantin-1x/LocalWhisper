@@ -201,7 +201,7 @@ class Engine:
             return self._run(path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm)
 
     def _run(self, path, settings, progress, cancel, retry, partial, checkpoint, resume, pcm):
-        from src.audio import Peaks
+        from src.audio import Peaks, anchor
 
         if cancel.is_set():
             raise Cancelled()
@@ -216,10 +216,18 @@ class Engine:
         rms = None
         tuned = False
         duration = 0
-        for offset, audio, total in windows(path, cancel):
+        # Speaker clustering needs the complete PCM. Only skip audio when it is not needed.
+        seek = pcm is None and boundary >= 4 and resume.get("anchor")
+        chunks = windows(path, cancel, resume=resume) if seek else windows(path, cancel)
+        for offset, audio, total in chunks:
+            if duration == 0:
+                skipped = offset > 0
+                if skipped:
+                    boundary = 0
+            chunk_start = offset
             duration = offset + len(audio) / RATE
 
-            if checkpoint:
+            if checkpoint and not skipped:
                 if rms is None:
                     rms = Peaks(total or duration)
                 rms.add(audio)
@@ -232,7 +240,11 @@ class Engine:
                     if abs(duration - boundary) < 0.5 / RATE:
                         boundary = 0
                     continue
-                if window_end != duration or not offset < boundary < duration:
+                if (
+                    window_end is None
+                    or abs(window_end - duration) > 0.5 / RATE
+                    or not offset < boundary < duration
+                ):
                     raise RuntimeError("Изменились границы аудио. Запустите обработку заново.")
                 audio = audio[round((boundary - offset) * RATE) :]
                 offset, boundary = boundary, 0
@@ -269,6 +281,7 @@ class Engine:
                         segments=segments + pending,
                         duration=end,
                         window_end=duration,
+                        anchor=anchor(original, chunk_start, end),
                         language=language,
                         batch=settings.batch,
                     )
@@ -314,7 +327,13 @@ class Engine:
                 language = detected
             if checkpoint:
                 checkpoint(
-                    dict(segments=segments, duration=duration, language=language, batch=settings.batch)
+                    dict(
+                        segments=segments,
+                        duration=duration,
+                        language=language,
+                        batch=settings.batch,
+                        anchor=anchor(original, chunk_start, duration),
+                    )
                 )
             if pcm is not None:
                 pcm.write(original)
