@@ -2,6 +2,7 @@
 
 import gc
 from dataclasses import replace
+from time import monotonic
 
 from src.audio import RATE, windows
 from src.core import Cancelled, Settings
@@ -211,6 +212,7 @@ class Engine:
         segments = resume.get("segments", []).copy()
         language = resume.get("language", settings.language)
         boundary = resume.get("duration", 0)
+        window_end = resume.get("window_end")
         rms = None
         tuned = False
         duration = 0
@@ -221,6 +223,7 @@ class Engine:
                 if rms is None:
                     rms = Peaks(total or duration)
                 rms.add(audio)
+            original = audio
             if boundary:
                 if duration <= boundary + 0.5 / RATE:
                     if pcm is not None:
@@ -229,7 +232,10 @@ class Engine:
                     if abs(duration - boundary) < 0.5 / RATE:
                         boundary = 0
                     continue
-                raise RuntimeError("Изменились границы аудио. Запустите обработку заново.")
+                if window_end != duration or not offset < boundary < duration:
+                    raise RuntimeError("Изменились границы аудио. Запустите обработку заново.")
+                audio = audio[round((boundary - offset) * RATE) :]
+                offset, boundary = boundary, 0
             if not loaded:
                 self.load(settings)
                 loaded = True
@@ -240,19 +246,64 @@ class Engine:
             def tick(done):
                 progress(done, max(duration, total))
 
+            saved_at = monotonic()
+            committed = len(segments)
+            restart_at = offset
+
+            def receive(segment):
+                if partial:
+                    partial(segment)
+                pending.append(segment)
+                if monotonic() - saved_at >= 45:
+                    save_pending()
+
+            def save_pending():
+                nonlocal saved_at, committed, restart_at
+                if not pending or not checkpoint:
+                    return
+                end = pending[-1]["end"]
+                if not restart_at < end <= duration:
+                    return
+                checkpoint(
+                    dict(
+                        segments=segments + pending,
+                        duration=end,
+                        window_end=duration,
+                        language=language,
+                        batch=settings.batch,
+                    )
+                )
+                restart_at = end
+                committed = len(segments) + len(pending)
+                saved_at = monotonic()
+
             tick(offset)
             while True:
+                pending = []
                 if cancel.is_set():
                     raise Cancelled()
                 try:
                     parts, detected = self._infer(
-                        audio, offset, settings, language, tick, cancel, partial
+                        audio,
+                        offset,
+                        settings,
+                        language,
+                        tick,
+                        cancel,
+                        receive if checkpoint else partial,
                     )
                     break
+                except Cancelled:
+                    save_pending()
+                    raise
                 except RuntimeError as exc:
                     if not retry or settings.batch <= 1 or not is_oom(exc):
                         raise
                 # Drop traceback references before releasing CUDA buffers.
+                if committed > len(segments):
+                    segments.extend(pending[: committed - len(segments)])
+                    audio = audio[round((restart_at - offset) * RATE) :]
+                    offset = restart_at
                 settings = replace(settings, batch=settings.batch // 2)
                 if partial:
                     partial(None)
@@ -266,7 +317,7 @@ class Engine:
                     dict(segments=segments, duration=duration, language=language, batch=settings.batch)
                 )
             if pcm is not None:
-                pcm.write(audio)
+                pcm.write(original)
             tick(duration)
         if boundary:
             raise RuntimeError("Исходная запись стала короче")

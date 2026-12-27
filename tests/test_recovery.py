@@ -166,3 +166,84 @@ def test_release_comparison_rejects_changed_setup(tmp_path):
     (second / "LocalWhisper-Online-Setup-x64.exe").write_bytes(b"changed")
     with pytest.raises(RuntimeError, match="Online-Setup"):
         compare(first, second)
+
+
+def test_save_inside_window_and_resume(tmp_path, monkeypatch):
+    path = tmp_path / "speech.wav"
+    path.touch()
+    monkeypatch.setattr(core, "DATA", tmp_path)
+    (tmp_path / "cache").mkdir()
+    clock = [0]
+    monkeypatch.setattr(transcription, "monotonic", lambda: clock[0], raising=False)
+    audio = np.zeros(6 * RATE, dtype=np.float32)
+    monkeypatch.setattr(transcription, "windows", lambda *_: iter([(0, audio, 6)]))
+    history = History(tmp_path / "db")
+    worker = Worker(history)
+    worker.last = 0
+    engine = worker.engine = transcription.Engine()
+    engine.load = Mock()
+    engine.release = Mock()
+    args = (str(path), Settings(diarize=True), "", "")
+
+    def interrupted(audio, offset, settings, language, tick, cancel, partial):
+        clock[0] += 46
+        partial(dict(start=0, end=2, text="first"))
+        raise RuntimeError("crash")
+
+    engine._infer = interrupted
+    with pytest.raises(RuntimeError, match="crash"):
+        worker.process("transcribe", args)
+    (row,) = history.list()
+    key = row["id"]
+    saved = history.get(key)["result"]
+    assert saved["duration"] == 2 and len(saved["segments"]) == 1
+    saved["segments"][0]["text"] = "edited"
+    history.update(key, saved["segments"])
+
+    def retry(audio, offset, settings, language, tick, cancel, partial):
+        assert len(audio) == (6 - offset) * RATE
+        if offset == 2:
+            clock[0] += 46
+            partial(dict(start=2, end=4, text="second"))
+            raise RuntimeError("CUDA out of memory")
+        assert offset == 4
+        return [dict(start=4, end=6, text="last")], "ru"
+
+    engine._infer = retry
+
+    def speakers(*args, prepared):
+        from pathlib import Path
+
+        assert Path(prepared).stat().st_size == 6 * RATE * 4
+
+    monkeypatch.setattr(diarization, "assign", speakers)
+    worker.process("transcribe", (*args, key))
+    result = history.get(key)["result"]
+    assert [s["text"] for s in result["segments"]] == ["edited", "second", "last"]
+    assert not history.incomplete(key)
+
+
+def test_cancel_before_first_timer(tmp_path, monkeypatch):
+    from src.core import Cancelled
+
+    path = tmp_path / "cancel.wav"
+    path.touch()
+    audio = np.zeros(3 * RATE, dtype=np.float32)
+    monkeypatch.setattr(transcription, "windows", lambda *_: iter([(0, audio, 3)]))
+    history = History(tmp_path / "db")
+    worker = Worker(history)
+    worker.last = 0
+    engine = worker.engine = transcription.Engine()
+    engine.load = Mock()
+
+    def stop(audio, offset, settings, language, tick, cancel, partial):
+        partial(dict(start=0, end=1, text="saved"))
+        cancel.set()
+        raise Cancelled()
+
+    engine._infer = stop
+    with pytest.raises(Cancelled):
+        worker.process("transcribe", (str(path), Settings(), "", ""))
+    (row,) = history.list()
+    assert history.incomplete(row["id"])
+    assert history.get(row["id"])["result"]["segments"][0]["text"] == "saved"
