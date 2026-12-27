@@ -121,3 +121,16 @@ def test_resume_exact_samples(tmp_path, ext, channels, sr):
     fallback = list(windows(path, Event(), seconds=12, resume=dict(duration=timestamp, anchor="bad")))
     assert fallback[0][0] == 0
     assert np.array_equal(np.concatenate([chunk for _, chunk, _ in fallback]), audio)
+
+
+def test_hotwords(monkeypatch):
+    from types import SimpleNamespace
+
+    import faster_whisper
+
+    pipeline = Mock()
+    pipeline.transcribe.return_value = ([], SimpleNamespace(language="ru"))
+    monkeypatch.setattr(faster_whisper, "BatchedInferencePipeline", lambda **kw: pipeline)
+    for hints in ("", "Иван Петров, LocalWhisper"):
+        tr.Engine()._infer(range(RATE), 0, Settings(hotwords=hints), "ru", Mock(), Event())
+        assert pipeline.transcribe.call_args.kwargs["hotwords"] == (hints or None)

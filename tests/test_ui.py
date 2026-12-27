@@ -36,6 +36,22 @@ class DesktopTests(unittest.TestCase):
         self.win.show()
         QTest.qWait(50)
 
+    def test_local_terms_and_check(self):
+        w = self.win
+        self.assertEqual(w.dictionary_terms(), "")
+        w.use_terms.setChecked(True)
+        w.terms.setPlainText("  Иван   Петров  \n\nИван Петров\nCUDA\ncuda")
+        self.assertEqual(w.dictionary_terms(), "Иван Петров, CUDA")
+        self.assertTrue(w.prefs.value("dictionary/enabled", type=bool))
+        w.use_terms.setChecked(False)
+        self.assertEqual(w.dictionary_terms(), "")
+        with patch("src.updates.check", return_value=None):
+            w.update_button.click()
+            deadline = monotonic() + 5
+            while w.active and monotonic() < deadline:
+                QTest.qWait(10)
+        self.assertEqual(w.update_status.text(), "Новых версий нет")
+
     def test_cuda_recovery(self):
         w = self.win
         w.prefs.setValue("device", "cuda:0")

@@ -36,6 +36,13 @@ class Worker(QThread):
             self.progress.emit(args)
 
     def process(self, kind, args):
+        if kind in ("updates", "upgrade"):
+            from src import updates
+
+            if kind == "updates":
+                return updates.check()
+            self.release()
+            return updates.prepare(args[0], self.report, self.cancel)
         if kind == "cuda":
             import sys
 

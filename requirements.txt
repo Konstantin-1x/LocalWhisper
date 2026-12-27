@@ -13,5 +13,6 @@ PySide6-Essentials==6.12.1
 PySide6-Addons==6.12.1
 python-docx==1.2.0
 rapidfuzz==4.0.1
+packaging==26.4
 requests==2.34.2
 pytest==9.2.0

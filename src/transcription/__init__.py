@@ -92,6 +92,7 @@ class Engine:
             vad_filter=settings.vad,
             clip_timestamps=clips,
             without_timestamps=False,
+            hotwords=settings.hotwords or None,
         )
         output = []
         for s in stream:

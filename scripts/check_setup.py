@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -113,6 +114,12 @@ def check():
                         ]
                     subprocess.run(args, env=env, check=True, timeout=210)
                     print(mode, "diagnose OK", flush=True)
+                    if mode == "cpu":
+                        subprocess.run(
+                            [sys.executable, "-m", "scripts.check_update", target],
+                            check=True,
+                            timeout=420,
+                        )
         finally:
             server.shutdown()
             thread.join()

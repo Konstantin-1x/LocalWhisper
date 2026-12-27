@@ -9,6 +9,10 @@ from src.core import DATA, VERSION
 
 
 def start():
+    if sys.argv[1:2] == ["--apply-update"]:
+        from src.updates import apply
+
+        return apply(*sys.argv[2:])
     if sys.argv[1:2] == ["--diarize-pcm"]:
         from src.diarization.__main__ import main
 
@@ -37,6 +41,13 @@ def start():
         from src.ui.models import install_selected
 
         return install_selected(sys.argv[2:])
+    update_status = None
+    if sys.argv[1:2] == ["--finish-update"]:
+        from src.updates import finish
+
+        update_status = finish(*sys.argv[2:])
+        if app.platformName() == "offscreen":
+            return 0 if update_status else 1
     window = MainWindow()
     window.setWindowIcon(QIcon(str(Path(__file__).parent / "assets/icon.svg")))
     if "--diagnose" in sys.argv:
@@ -51,6 +62,15 @@ def start():
         window.prefs.setValue("setup/done", True)
     app.setQuitOnLastWindowClosed(True)
     window.show()
+    if update_status is not None:
+        if update_status:
+            QMessageBox.information(window, "Обновление", f"Установлена версия {VERSION}.")
+        else:
+            QMessageBox.warning(
+                window,
+                "Обновление",
+                "Не удалось установить обновление. Восстановлена предыдущая версия. Подробности в журнале.",
+            )
     return app.exec()
 
 

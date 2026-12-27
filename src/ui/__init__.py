@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from src import gpu
 from src import models as catalog
-from src.core import DATA, SETTINGS_DIR, Settings
+from src.core import DATA, SETTINGS_DIR, VERSION, Settings
 from src.exporters import FORMATS
 from src.storage import History
 
@@ -298,6 +298,9 @@ class MainWindow(QMainWindow):
             b.setChecked(n == i)
 
     def show_active(self):
+        if self.active in ("updates", "upgrade"):
+            self.show_page(5)
+            return
         if self.active == "cuda":
             self.install_cuda.setFocus()
             return
@@ -636,6 +639,9 @@ class MainWindow(QMainWindow):
         self.set_files(saved)
 
     def enqueue(self):
+        if self.active in ("updates", "upgrade"):
+            self.report_problem("Дождитесь окончания проверки или отмените обновление.")
+            return
         if self.active == "cuda":
             self.report_problem("Дождитесь завершения установки CUDA или отмените её.")
             return
@@ -657,6 +663,7 @@ class MainWindow(QMainWindow):
             compute="int8" if self.device.currentData() == "cpu" else self.compute.currentData(),
             device=self.device.currentData(),
             calibrate=self.auto_batch.isChecked(),
+            hotwords=self.dictionary_terms(),
             batch=self.batch.currentData(),
             beam=self.beam.value(),
             words=self.words.isChecked(),
@@ -885,9 +892,100 @@ class MainWindow(QMainWindow):
             self.show_page(0)
             self.enqueue_single(self.records[self.log.currentRow()]["path"])
 
+    def check_updates(self):
+        if self.active in ("updates", "upgrade"):
+            self.cancel()
+            self.update_button.setEnabled(False)
+            self.update_status.setText("Отмена…")
+            return
+        if self.active or self.pending or self.models_page.busy():
+            self.report_problem("Дождитесь завершения текущих задач.")
+            return
+        self.update_status.setText("Проверка GitHub…")
+        self.update_button.setText("Отменить")
+        self.dispatch("updates")
+
+    def update_done(self, kind, result, error, cancelled):
+        import shutil
+        import sys
+
+        from src import updates
+
+        self.update_button.setText("Проверить обновления")
+        self.update_button.setEnabled(True)
+        if error or cancelled or self.closing:
+            if result and kind == "upgrade":
+                shutil.rmtree(result, ignore_errors=True)
+            self.update_status.setText("Отменено" if cancelled else "Обновление прервано")
+            return
+        if kind == "updates":
+            if not result:
+                self.update_status.setText("Новых версий нет")
+                return
+            self.update_status.setText(f"Доступна версия {result.version}")
+            box = QMessageBox(self)
+            box.setWindowTitle("Обновление LocalWhisper")
+            box.setTextFormat(Qt.PlainText)
+            box.setText(f"LocalWhisper {result.version} · {result.size / 2**20:.1f} МиБ")
+            box.setDetailedText(result.notes or "Описание отсутствует.")
+            if not result.compatible or not getattr(sys, "frozen", False):
+                box.setInformativeText("Для обновления этой сборки используйте Online Setup.")
+                box.exec()
+                return
+            box.setInformativeText(
+                "Скачать приложение и перезапустить его для установки? При ошибке проверки программа вернёт прежнюю версию."
+            )
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            box.setDefaultButton(QMessageBox.No)
+            if (
+                box.exec() == QMessageBox.Yes
+                and not self.active
+                and not self.pending
+                and not self.models_page.busy()
+            ):
+                self.update_version = result.version
+                self.update_status.setText("Загрузка…")
+                self.update_button.setText("Отменить")
+                self.dispatch("upgrade", result)
+            return
+        if self.models_page.busy() or self.pending or not self.editor.save():
+            shutil.rmtree(result, ignore_errors=True)
+            self.update_status.setText("Завершите задачи и повторите обновление.")
+            return
+        try:
+            updates.launch(result, self.update_version)
+        except OSError as exc:
+            shutil.rmtree(result, ignore_errors=True)
+            self.update_status.setText("Не удалось запустить обновление")
+            self.report_problem(str(exc))
+            return
+        self.close()
+
+    def dictionary_terms(self):
+        if not self.use_terms.isChecked():
+            return ""
+        terms = {}
+        for line in self.terms.toPlainText().splitlines():
+            text = " ".join(line.split())
+            if text:
+                terms.setdefault(text.casefold(), text)
+        return ", ".join(terms.values())
+
+    def save_dictionary(self):
+        self.prefs.setValue("dictionary/enabled", self.use_terms.isChecked())
+        self.prefs.setValue("dictionary/terms", self.terms.toPlainText())
+        self.terms.setEnabled(self.use_terms.isChecked())
+
     def settings_page(self):
         page = QWidget()
         layout = column(page, spacing=16)
+        self.update_button = button("Проверить обновления", self.check_updates)
+        self.update_status = label("По запросу · GitHub", "muted")
+        layout.addLayout(
+            row(
+                label(f"LocalWhisper {VERSION}", "section"), None, self.update_status, self.update_button
+            )
+        )
         self.color = combo(["Светлая", "Тёмная", "Системная"])
         self.color.setCurrentIndex(self.prefs.value("dark", 1, type=int))
         self.set_theme(self.color.currentIndex())
@@ -907,6 +1005,24 @@ class MainWindow(QMainWindow):
             Qt.AlignLeft,
         )
         layout.addSpacing(16)
+        layout.addWidget(label("Словарь распознавания", "section"))
+        self.use_terms = QCheckBox("Использовать подсказки для новых записей")
+        self.use_terms.setChecked(self.prefs.value("dictionary/enabled", False, type=bool))
+        layout.addWidget(self.use_terms)
+        self.terms = QPlainTextEdit()
+        self.terms.setPlaceholderText("По одному имени или термину в строке")
+        self.terms.setFixedHeight(90)
+        self.terms.setPlainText(self.prefs.value("dictionary/terms", ""))
+        self.terms.setEnabled(self.use_terms.isChecked())
+        self.use_terms.toggled.connect(self.save_dictionary)
+        self.terms.textChanged.connect(self.save_dictionary)
+        layout.addWidget(self.terms)
+        tip = label(
+            "Короткие списки работают лучше. Модель может пропустить конец длинного списка или добавить лишние слова.",
+            "muted",
+        )
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
         layout.addWidget(label("Локальное хранилище", "section"))
         path = label(str(DATA), "muted")
         path.setWordWrap(True)
@@ -919,7 +1035,7 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(button("Экспорт всей истории SQLite…", self.export_history), 0, Qt.AlignLeft)
         description = label(
-            "Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. Интернет нужен для загрузки моделей, их каталога и библиотек CUDA.",
+            "Расшифровки и пути к записям сохраняются в базе SQLite на этом компьютере. По запросу программа обращается в интернет за моделями, каталогом, CUDA и обновлениями приложения.",
             "muted",
         )
         description.setWordWrap(True)
@@ -983,6 +1099,8 @@ class MainWindow(QMainWindow):
         self.active = kind
         self.busy.setText(
             {
+                "updates": "Проверка версии",
+                "upgrade": "Обновление",
                 "cuda": "Установка CUDA",
                 "transcribe": "Расшифровка",
                 "download": "Загрузка модели",
@@ -1007,6 +1125,11 @@ class MainWindow(QMainWindow):
             return
         done, total = values
         percent = min(100, int(done * 100 / total)) if total else 0
+        if self.active == "upgrade":
+            self.update_status.setText(
+                "Проверка и распаковка…" if percent == 100 else f"Загрузка {percent}%"
+            )
+            return
         if self.active == "cuda":
             self.cuda.setText(f"Установка CUDA {percent}%")
             return
@@ -1054,6 +1177,13 @@ class MainWindow(QMainWindow):
         self.active = None
         self.busy.hide()
         status = "Отменено" if cancelled else "Ошибка" if error else "Готово"
+        if kind in ("updates", "upgrade"):
+            self.update_done(kind, result, error, cancelled or self.worker.cancel.is_set())
+            if self.closing:
+                self.close()
+            elif error and not cancelled:
+                self.report_problem(error)
+            return
         if kind == "cuda":
             self.install_cuda.setEnabled(True)
             self.install_cuda.setText("Скачать и установить CUDA")
