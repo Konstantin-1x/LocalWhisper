@@ -16,6 +16,7 @@ import requests
 
 from src import updates
 from src.core import VERSION
+from src.storage import History
 
 
 def main():
@@ -41,6 +42,15 @@ def main():
         profile.mkdir()
         state = profile / "test.txt"
         state.write_text("keep")
+        db = profile / "database/history.sqlite3"
+        history = History(db)
+        record = dict(duration=4, segments=[dict(start=0, end=4, text="Сохранённый текст")])
+        key = history.save("test.wav", {"model": "tiny"}, record, state="partial")
+        history.rename(key, "Черновик")
+        settings = profile / "settings/ui.ini"
+        settings.parent.mkdir()
+        settings.write_text("[General]\ndevice=cpu\n", "utf8")
+        saved_settings = settings.read_bytes()
 
         def local_package(url, **kwargs):
             assert url.startswith("https://github.com/Konstantin-1x/LocalWhisper/releases/download/")
@@ -81,6 +91,11 @@ def main():
             assert not work.exists(), work
             assert original.exists() == broken
             assert state.read_text() == "keep" and marker.read_bytes() == b"keep"
+            assert settings.read_bytes() == saved_settings
+            reopened = History(db)
+            assert reopened.incomplete(key)
+            assert reopened.get(key)["result"] == record
+            assert reopened.get(key)["title"] == "Черновик"
             print("rollback" if broken else "upgrade", "OK", flush=True)
         time.sleep(1)
 

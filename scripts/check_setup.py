@@ -1,5 +1,6 @@
 """Exercise the Online Setup download path on loopback without registering an installation."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -72,9 +73,13 @@ def check():
             subprocess.run([compiler, "/Q", f"/O{folder}", "/FCheck", script], check=True)
             for mode, tasks, expected in [
                 ("cpu", "!cuda", ["/app.zip"]),
+                ("add-cuda", "cuda", ["/app.zip", "/cuda.zip"]),
                 ("gpu", "cuda", ["/app.zip", "/cuda.zip"]),
                 ("update", "cuda", ["/app.zip"]),
             ]:
+                if mode == "gpu":
+                    target = folder / "gpu-install"
+                    assert not target.exists()
                 requests.clear()
                 log = Path(f"build/check-{mode}.log").resolve()
                 subprocess.run(
@@ -93,7 +98,7 @@ def check():
                 print(mode, requests, flush=True)
                 assert sorted(requests) == expected
                 assert (target / "_internal/nvidia").exists() == (mode != "cpu")
-                if mode != "update":
+                if mode in ("cpu", "gpu"):
                     env = dict(
                         os.environ, LOCALWHISPER_HOME=str(folder / mode), QT_QPA_PLATFORM="offscreen"
                     )
@@ -113,7 +118,14 @@ def check():
                             "--cpu" if mode == "cpu" else "--speakers",
                         ]
                     subprocess.run(args, env=env, check=True, timeout=210)
-                    print(mode, "diagnose OK", flush=True)
+                    report = json.loads((folder / mode / "logs/verification.json").read_text("utf8"))
+                    assert report["ok"] and report["frozen"]
+                    if "--media" in args:
+                        assert len(set(report["result_routes"])) == 7
+                        assert report["offline_guard"] and report["exports"] == 8
+                        if mode == "gpu":
+                            assert report["runtime"]["cuda"]
+                    print(mode, "diagnose OK", report.get("elapsed"), flush=True)
                     if mode == "cpu":
                         subprocess.run(
                             [sys.executable, "-m", "scripts.check_update", target],
