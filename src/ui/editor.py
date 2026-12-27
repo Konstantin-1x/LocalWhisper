@@ -28,6 +28,10 @@ from .editor_waveform import Waveform
 from .widgets import BLUE, INSET, Select, button, clock, column, combo, label, row
 
 
+def plain_text(segments):
+    return "\n".join((s["speaker"] + ": " if s.get("speaker") else "") + s["text"] for s in segments)
+
+
 class SpeedSelect(Select):
     def showPopup(self):
         super().showPopup()
@@ -113,7 +117,11 @@ class Editor(QWidget):
         self.name = label("", "section")
         self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status = label("", "muted")
-        header = row(self.name, self.status)
+        self.read_mode = button("Читать", self.toggle_reading)
+        self.read_mode.setCheckable(True)
+        self.search_toggle = button("Поиск", self.toggle_search)
+        self.search_toggle.setToolTip("Поиск и замена (Ctrl+F, Ctrl+H)")
+        header = row(self.name, self.status, self.search_toggle, self.read_mode)
         header.setStretch(0, 1)
         layout.addLayout(header)
         self.wave = Waveform()
@@ -155,7 +163,10 @@ class Editor(QWidget):
         self.found = label("", "small")
         self.replacement = QLineEdit(placeholderText="Заменить текст на…")
         self.replacement.returnPressed.connect(self.replace_one)
-        layout.addLayout(
+        self.search_panel = QWidget()
+        layout.addWidget(self.search_panel)
+        self.search_panel.hide()
+        self.search_panel.setLayout(
             row(
                 self.search,
                 self.found,
@@ -186,10 +197,17 @@ class Editor(QWidget):
         self.join = button("Объединить", self.merge)
         self.join.setToolTip("Объединить со следующей фразой")
         self.divide = button("Разделить", self.split)
-        layout.addLayout(
+        self.search_panel.layout().setContentsMargins(0, 0, 0, 0)
+        self.tools = QWidget()
+        layout.addWidget(self.tools)
+        self.tools.setLayout(
             row(self.undo, self.redo, None, self.rename, self.retime, self.divide, self.join)
         )
+        self.tools.layout().setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.view, 1)
+        self.reading = QPlainTextEdit(readOnly=True)
+        self.reading.hide()
+        layout.addWidget(self.reading, 1)
         self.hint = label("Двойной щелчок меняет текст или время.", "small")
         self.hint.setWordWrap(True)
         self.format = combo(FORMATS)
@@ -202,8 +220,15 @@ class Editor(QWidget):
         footer.setStretch(0, 1)
         layout.addLayout(footer)
         for key, action in (
-            ("Ctrl+F", self.search.setFocus),
-            ("Ctrl+H", self.replacement.setFocus),
+            ("Ctrl+F", lambda: self.show_search(False)),
+            ("Ctrl+H", lambda: self.show_search(True)),
+            ("Ctrl+Shift+C", self.copy),
+            ("Ctrl+E", self.write),
+        ):
+            shortcut = QShortcut(QKeySequence(key), content)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+        for key, action in (
             ("Ctrl+Z", self.undo.click),
             ("Ctrl+Y", self.redo.click),
             ("Space", self.play.click),
@@ -226,7 +251,44 @@ class Editor(QWidget):
             if self.view.rowHeight(i) != height:
                 self.view.setRowHeight(i, height)
 
+    def toggle_reading(self, enabled):
+        self.hint.setText(
+            "Копировать весь текст — Ctrl+Shift+C. Экспорт — Ctrl+E."
+            if enabled
+            else "Двойной щелчок меняет текст или время."
+        )
+        self.tools.setVisible(not enabled)
+        self.view.setVisible(not enabled)
+        self.reading.setVisible(enabled)
+        self.read_mode.setText("Редактировать" if enabled else "Читать")
+        if enabled:
+            self.search_panel.hide()
+            self.reading.setPlainText(plain_text(self.model.segments))
+            self.reading.setFocus()
+        else:
+            self.view.setFocus()
+            self.resize_timer.start()
+
+    def toggle_search(self):
+        if self.search_panel.isHidden():
+            self.show_search(False)
+        else:
+            self.search_panel.hide()
+            self.view.setFocus()
+
+    def show_search(self, replace):
+        if self.read_mode.isChecked():
+            self.read_mode.click()
+        self.search_panel.show()
+        target = self.replacement if replace else self.search
+        target.setFocus()
+        target.selectAll()
+
     def reset(self):
+        if self.read_mode.isChecked():
+            self.read_mode.click()
+        self.reading.clear()
+        self.search_panel.hide()
         self.wave.stop()
         self.timer.stop()
         if self.player:
@@ -258,7 +320,7 @@ class Editor(QWidget):
         result = rec["result"]
         self.duration = round(result["duration"] * 1000)
         self.pending = 0
-        self.name.setText(self.path.name)
+        self.name.setText(rec.get("title") or self.path.name)
         self.name.setToolTip(str(self.path))
         self.status.setText("Сохранено")
         self.search.clear()
@@ -590,12 +652,7 @@ class Editor(QWidget):
         super().hideEvent(event)
 
     def copy(self):
-        QApplication.clipboard().setText(
-            "\n".join(
-                (s["speaker"] + ": " if s.get("speaker") else "") + s["text"]
-                for s in self.model.segments
-            )
-        )
+        QApplication.clipboard().setText(plain_text(self.model.segments))
 
     def write(self):
         fmt = self.format.currentText()

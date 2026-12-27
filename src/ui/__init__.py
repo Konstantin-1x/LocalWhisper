@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QFrame,
+    QInputDialog,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -30,8 +32,8 @@ from src.exporters import FORMATS
 from src.storage import History
 
 from .benchmark import Benchmark
-from .editor import Editor
-from .models import ModelsPage
+from .editor import Editor, plain_text
+from .models import ModelsPage, install_selected
 from .widgets import (
     BAR,
     EXTENSIONS,
@@ -60,7 +62,7 @@ from .widgets import (
 )
 from .worker import Inspector, Worker
 
-PAGES = ["Расшифровка", "Очередь", "История", "Модели", "Benchmark", "Настройки", "Редактор"]
+PAGES = ["Расшифровка", "Очередь", "История", "Модели", "Тест скорости", "Настройки", "Редактор"]
 PRESETS = [
     ("Максимальное качество", "large-v3", "float16", 8, 5),
     ("Баланс", "large-v3-turbo", "float16", 8, 5),
@@ -84,6 +86,8 @@ class MainWindow(QMainWindow):
         self.worker.partial.connect(self.show_partial)
         self.worker.done.connect(self.on_done)
         self.inspector = Inspector()
+        self.search_seq = 0
+        self.inspector.history_rows.connect(self.history_results)
         self.inspector.hardware.connect(self.hardware)
         self.inspector.metadata.connect(self.metadata)
         self.inspector.found.connect(self.add_files)
@@ -135,7 +139,7 @@ class MainWindow(QMainWindow):
             b.setToolTip(title)
             b.setIconSize(QSize(18, 18))
             self.nav.append(b)
-        for i in (0, 6, 1, 2, 3, 4, 5):
+        for i in (0, 1, 2, 6, 3, 4, 5):
             if i == 3:
                 side.addSpacing(SPACE)
                 side.addWidget(QFrame(objectName="divider"))
@@ -153,11 +157,10 @@ class MainWindow(QMainWindow):
         self.app_status = label("Готово", "small")
         self.gpu_name = label("", "small")
         self.cuda = label("Проверка CUDA…", "small")
-        self.gpu_info = label("", "small")
         self.install_cuda = button("Скачать и установить CUDA", self.cuda_action, "link")
         self.install_cuda.hide()
         self.cuda_ready = None
-        status = row(self.app_status, None, self.gpu_name, self.cuda, self.install_cuda, self.gpu_info)
+        status = row(self.app_status, None, self.gpu_name, self.cuda, self.install_cuda)
         status.setContentsMargins(INSET, 0, INSET, 0)
         status.setSpacing(INSET)
         footer.setLayout(status)
@@ -191,8 +194,11 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not hasattr(self, "gpu_info"):
+        if not hasattr(self, "install_cuda"):
             return
+        if not self.prefs.contains("compact") and self.collapsed != (self.width() < 960):
+            self.collapsed = self.width() < 960
+            self.layout_menu()
         self.local_label.setVisible(self.width() >= 940)
         self.gpu_name.setVisible(self.width() >= 680)
         self.fit_inspector()
@@ -243,7 +249,6 @@ class MainWindow(QMainWindow):
                 self.device.model().item(i).setEnabled(info["cuda"])
         if not info["cuda"]:
             self.device.setCurrentIndex(self.device.findData("cpu"))
-            self.advanced.show()
         self.cuda.setText(
             "CUDA доступна"
             if info["cuda"]
@@ -375,10 +380,12 @@ class MainWindow(QMainWindow):
         self.repeat.setEnabled(False)
         self.stop = button("Отменить", self.cancel)
         self.stop.setEnabled(False)
-        self.open_last = button("Открыть результат", self.open_result, "link")
-        self.open_last.hide()
+        self.open_last = button("Открыть", self.open_result, "primary")
+        self.copy_last = button("Копировать", self.copy_result)
+        self.export_last = button("Экспорт", self.export_result)
+        self.result_actions(False)
         self.actions = QWidget()
-        actions = row(self.open_last, None, self.repeat, self.stop)
+        actions = row(self.open_last, self.copy_last, self.export_last, None, self.repeat, self.stop)
         actions.setContentsMargins(0, 0, 0, 0)
         self.actions.setLayout(actions)
         layout.addWidget(self.actions)
@@ -410,12 +417,16 @@ class MainWindow(QMainWindow):
         )
         for title, widget in (
             ("Режим качества", self.preset),
-            ("Модель", self.model),
             ("Язык", self.lang),
         ):
             params.addLayout(field(title, widget))
+        self.mode_hint = label("", "muted")
+        self.mode_hint.setWordWrap(True)
+        params.addWidget(self.mode_hint)
+        self.model.currentTextChanged.connect(self.describe_mode)
+        self.preset.currentIndexChanged.connect(self.describe_mode)
         self.diarize = QCheckBox("Разделить по спикерам")
-        self.diarize.setToolTip("При необходимости скачайте модель спикеров в разделе «Модели».")
+        self.diarize.setToolTip("Если понадобится модель спикеров, перед загрузкой покажем её размер.")
         self.words = QCheckBox("Временные метки слов")
         params.addWidget(self.diarize)
         params.addWidget(self.words)
@@ -424,6 +435,7 @@ class MainWindow(QMainWindow):
         params.addWidget(self.more)
         self.advanced = QWidget()
         options = column(self.advanced)
+        options.addLayout(field("Модель", self.model))
         self.compute = combo([("FP16", "float16"), ("INT8_FLOAT16", "int8_float16")])
         self.device = combo([("CUDA 0", "cuda:0"), ("CPU · INT8", "cpu")])
         self.auto_batch = QCheckBox("Автоподбор батча на первой записи")
@@ -468,7 +480,6 @@ class MainWindow(QMainWindow):
         for control in (self.model, self.compute, self.batch):
             control.activated.connect(self.manual)
         self.beam.valueChanged.connect(self.manual)
-        self.apply_preset(0)
         self.restore_options()
         return page
 
@@ -488,7 +499,7 @@ class MainWindow(QMainWindow):
         for i, rec in enumerate(records):
             for j, text in enumerate(
                 (
-                    ("⏸ " if rec["state"] != "done" else "") + Path(rec["path"]).name,
+                    ("⏸ " if rec["state"] != "done" else "") + (rec["title"] or Path(rec["path"]).name),
                     rec["model"],
                     rec["created"],
                 )
@@ -499,7 +510,10 @@ class MainWindow(QMainWindow):
                 self.recent.setItem(i, j, item)
 
     def restore_options(self):
-        self.apply_preset(self.prefs.value("preset", 0, type=int))
+        index = self.prefs.value("preset", 1, type=int)
+        if index < 0:
+            index = 1
+        self.apply_preset(index if index < len(PRESETS) else 1)
         for key in ("model", "lang", "compute", "batch", "format"):
             widget = getattr(self, key)
             widget.setCurrentText(self.prefs.value(key, widget.currentText()))
@@ -507,6 +521,8 @@ class MainWindow(QMainWindow):
         for key in ("vad", "words", "diarize"):
             ctl = getattr(self, key)
             ctl.setChecked(self.prefs.value(key, ctl.isChecked(), type=bool))
+        self.sync_preset()
+        self.describe_mode()
         self.output.setText(self.prefs.value("output", ""))
         self.device.setCurrentIndex(max(0, self.device.findData(self.prefs.value("device", "cuda:0"))))
         self.auto_batch.setChecked(self.prefs.value("auto_batch", False, type=bool))
@@ -525,8 +541,8 @@ class MainWindow(QMainWindow):
 
     def update_output(self):
         enabled = self.format.currentIndex() > 0
-        self.output.setEnabled(enabled)
-        self.folder.setEnabled(enabled)
+        self.output.setVisible(enabled)
+        self.folder.setVisible(enabled)
 
     def choose_output(self):
         path = QFileDialog.getExistingDirectory(self, "Папка для расшифровок", self.output.text())
@@ -537,7 +553,7 @@ class MainWindow(QMainWindow):
     def select_model(self, name):
         if self.model.findText(name) >= 0:
             self.model.setCurrentText(name)
-            self.manual()
+            self.sync_preset()
             self.save_options()
             self.show_page(0)
 
@@ -561,7 +577,30 @@ class MainWindow(QMainWindow):
     def manual(self, *_):
         self.preset.setCurrentIndex(len(PRESETS))
 
+    def sync_preset(self):
+        values = (
+            self.model.currentText(),
+            self.compute.currentData(),
+            self.batch.currentData(),
+            self.beam.value(),
+        )
+        self.preset.setCurrentIndex(
+            next((i for i, p in enumerate(PRESETS) if p[1:] == values), len(PRESETS))
+        )
+
+    def describe_mode(self):
+        name = self.model.currentText()
+        descriptions = [
+            "Для сложной речи и записей с шумом",
+            "Для лекций и встреч",
+            "Для быстрого черновика",
+            "Свои параметры",
+        ]
+        self.mode_hint.setText(f"{descriptions[self.preset.currentIndex()]} · {name}")
+
     def apply_preset(self, index):
+        if index == len(PRESETS) and self.advanced.isHidden():
+            self.toggle_options()
         if index < len(PRESETS):
             _, model, compute, batch, beam = PRESETS[index]
             self.model.setCurrentText(model)
@@ -589,6 +628,9 @@ class MainWindow(QMainWindow):
             self.report_problem("Нет доступных записей поддерживаемого формата.")
 
     def set_files(self, paths):
+        if self.active != "transcribe":
+            self.actions.hide()
+            self.output_link.hide()
         self.selected = paths
         self.files.setRowCount(len(paths))
         self.file_rows = {p: i for i, p in enumerate(paths)}
@@ -683,15 +725,33 @@ class MainWindow(QMainWindow):
         self.set_files([])
         self.next_job()
 
+    def confirm_download(self, missing):
+        from src.core import vad_ready
+
+        sizes = [
+            ("Разделение по спикерам" if m == "speaker" else m, catalog.byte_size(m)) for m in missing
+        ]
+        if any(m != "speaker" for m in missing) and not vad_ready():
+            sizes.append(("Фильтр тишины", 1200000))
+        details = "\n".join(f"{name} · {catalog.size_text(size)}" for name, size in sizes)
+        total = catalog.size_text(sum(size for _, size in sizes))
+        box = QMessageBox(self)
+        box.setWindowTitle("Нужны модели")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(f"Скачать около {total} и продолжить?")
+        box.setInformativeText(details + "\n\nЗаписи останутся на этом компьютере.")
+        yes = box.addButton("Скачать и продолжить", QMessageBox.AcceptRole)
+        box.addButton("Отмена", QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is yes
+
     def ready(self, names):
-        missing = [m for m in names if not catalog.installed(m)]
-        if missing:
-            self.show_page(3)
-            QMessageBox.information(
-                self, "Нужны модели", "Сначала скачайте модели: " + ", ".join(missing)
-            )
+        missing = [m for m in dict.fromkeys(names) if not catalog.installed(m)]
+        if not missing:
+            return True
+        if self.models_page.busy() or not self.confirm_download(missing):
             return False
-        return True
+        return install_selected(missing, setup=False) == 0
 
     def next_job(self):
         if self.pending and not self.active and not self.closing:
@@ -704,6 +764,9 @@ class MainWindow(QMainWindow):
             self.source_layout.setStretch(0, 0)
             self.recent_box.hide()
             self.metrics.show()
+            self.result_actions(False)
+            self.stop.show()
+            self.repeat.hide()
             self.actions.show()
             self.output_link.hide()
             self.start_time = monotonic()
@@ -761,7 +824,18 @@ class MainWindow(QMainWindow):
     def history_page(self):
         page = QWidget()
         layout = column(page)
-        self.log = table(["Файл", "Модель", "Дата"])
+        self.history_search = QLineEdit(placeholderText="Поиск по названию, файлу или тексту")
+        self.history_search.setClearButtonEnabled(True)
+        self.search_timer = QTimer(self, interval=250, singleShot=True)
+        self.search_timer.timeout.connect(self.filter_history)
+        self.history_search.textChanged.connect(self.schedule_search)
+        layout.addWidget(self.history_search)
+        self.log = table(["Запись", "Длительность", "Статус", "Модель", "Дата"])
+        self.log.verticalHeader().setDefaultSectionSize(56)
+        self.log.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.log.customContextMenuRequested.connect(self.history_menu)
+        self.resume_button = button("Продолжить", self.resume_job)
+        self.log.currentCellChanged.connect(self.history_selection)
         self.log.cellDoubleClicked.connect(lambda *_: self.open_history())
         layout.addWidget(self.log)
         self.page_offset = 0
@@ -774,29 +848,108 @@ class MainWindow(QMainWindow):
                 self.range_label,
                 self.next_page,
                 None,
-                button("Продолжить прерванную", self.resume_job),
+                self.resume_button,
             )
         )
-        layout.addLayout(
+        self.history_actions = QWidget()
+        self.history_actions.setLayout(
             row(
-                button("Удалить из истории", self.delete),
+                button("Удалить", self.delete),
+                button("Переименовать", self.rename_record),
                 None,
-                button("Повторить с текущими настройками", self.reprocess),
+                button("Повторить", self.reprocess),
                 button("Открыть", self.open_history, "primary"),
             )
         )
+        self.history_actions.layout().setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.history_actions)
         return page
+
+    def schedule_search(self):
+        self.search_seq += 1
+        self.set_history_busy(True)
+        self.search_timer.start()
+
+    def set_history_busy(self, busy):
+        self.log.setEnabled(not busy)
+        self.history_actions.setEnabled(not busy and bool(self.records))
+        self.resume_button.setEnabled(not busy and not self.active)
+        if busy:
+            self.previous_page.setEnabled(False)
+            self.next_page.setEnabled(False)
+
+    def filter_history(self):
+        self.page_offset = 0
+        self.refresh_history()
+
+    def history_selection(self, *_):
+        i = self.log.currentRow()
+        self.resume_button.setVisible(0 <= i < len(self.records) and self.records[i]["state"] != "done")
+
+    def history_menu(self, pos):
+        i = self.log.rowAt(pos.y())
+        if i < 0:
+            return
+        self.log.selectRow(i)
+        menu = QMenu(self.log)
+        menu.addAction("Открыть", self.open_history)
+        menu.addAction("Переименовать", self.rename_record)
+        if self.records[i]["state"] != "done":
+            menu.addAction("Продолжить", self.resume_job)
+        menu.addAction("Повторить", self.reprocess)
+        menu.addSeparator()
+        menu.addAction("Удалить из истории", self.delete)
+        menu.exec(self.log.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def rename_record(self):
+        i = self.log.currentRow()
+        if i < 0:
+            return
+        rec = self.records[i]
+        name, ok = QInputDialog.getText(
+            self,
+            "Название записи",
+            "Исходный файл не изменится",
+            text=rec["title"] or Path(rec["path"]).name,
+        )
+        if ok:
+            self.history.rename(rec["id"], name)
+            if self.editor.key == rec["id"]:
+                self.editor.name.setText(name.strip() or Path(rec["path"]).name)
+            self.refresh_history()
 
     def history_page_move(self, delta):
         self.page_offset = max(0, self.page_offset + delta)
         self.refresh_history()
 
     def refresh_history(self):
-        rows = self.history.list(limit=101, offset=self.page_offset)
+        self.search_timer.stop()
+        self.search_seq += 1
+        query = self.history_search.text().strip()
+        if query:
+            self.set_history_busy(True)
+            self.range_label.setText("Поиск…")
+            self.inspector.jobs.put(("search", (self.search_seq, self.history, query, self.page_offset)))
+        else:
+            self.history_results(
+                self.search_seq, self.history.list(limit=101, offset=self.page_offset), ""
+            )
+
+    def history_results(self, seq, rows, error):
+        if seq != self.search_seq:
+            return
+        if error:
+            self.set_history_busy(False)
+            self.range_label.setText("Ошибка поиска")
+            self.report_problem(error)
+            return
         if not rows and self.page_offset:
             self.page_offset = 0
-            rows = self.history.list(limit=101)
+            self.refresh_history()
+            return
         self.records = rows[:100]
+        self.set_history_busy(False)
         self.previous_page.setEnabled(self.page_offset > 0)
         self.next_page.setEnabled(len(rows) > 100)
         self.range_label.setText(
@@ -806,7 +959,11 @@ class MainWindow(QMainWindow):
         for i, rec in enumerate(self.records):
             for j, value in enumerate(
                 [
-                    ("⏸ " if rec["state"] != "done" else "") + Path(rec["path"]).name,
+                    (rec["title"] or Path(rec["path"]).name)
+                    + "\n"
+                    + " ".join(rec["preview"].split())[:140],
+                    clock(rec["duration"]) if rec["duration"] is not None else "—",
+                    "Готово" if rec["state"] == "done" else "Черновик",
                     rec["model"],
                     rec["created"],
                 ]
@@ -816,6 +973,43 @@ class MainWindow(QMainWindow):
                 self.log.setItem(i, j, item)
         if self.records:
             self.log.selectRow(0)
+        self.history_selection()
+
+    def result_actions(self, visible):
+        for widget in (self.open_last, self.copy_last, self.export_last):
+            widget.setVisible(visible)
+
+    def copy_result(self):
+        if self.last_key and self.editor.save():
+            record = self.history.get(self.last_key)
+            QApplication.clipboard().setText(plain_text(record["result"]["segments"]))
+            self.copy_last.setText("Скопировано")
+            QTimer.singleShot(1600, self.copy_last, lambda: self.copy_last.setText("Копировать"))
+
+    def export_result(self):
+        if self.last_key and self.editor.save():
+            record = self.history.get(self.last_key)
+            formats = {f"{fmt} (*.{ext})": fmt for fmt, ext in FORMATS.items()}
+            path, selected = QFileDialog.getSaveFileName(
+                self, "Экспорт", str(Path(record["path"]).with_suffix("")), ";;".join(formats)
+            )
+            if path:
+                from src.exporters import export
+
+                fmt = formats[selected]
+                target = Path(path)
+                if target.suffix.lower() != "." + FORMATS[fmt]:
+                    target = Path(path + "." + FORMATS[fmt])
+                    if (
+                        target.exists()
+                        and QMessageBox.question(self, "Экспорт", f"Заменить {target.name}?")
+                        != QMessageBox.Yes
+                    ):
+                        return
+                try:
+                    export(target, fmt, record["result"]["segments"])
+                except Exception as exc:
+                    self.report_problem(f"Не удалось сохранить файл. {exc}")
 
     def open_result(self, checked=False, key=None):
         try:
@@ -835,20 +1029,22 @@ class MainWindow(QMainWindow):
     def delete(self):
         if self.log.currentRow() < 0:
             return
+        record = self.records[self.log.currentRow()]
+        key = record["id"]
         if (
             QMessageBox.question(
                 self, "История", "Удалить расшифровку? Исходный файл останется на диске."
             )
             == QMessageBox.Yes
         ):
-            key = self.records[self.log.currentRow()]["id"]
-            if self.active and self.records[self.log.currentRow()]["state"] != "done":
+            if self.active and record["state"] != "done":
                 self.report_problem("Завершите обработку перед удалением черновика.")
                 return
             if getattr(self.editor, "key", None) == key:
                 self.editor.reset()
             if self.last_key == key:
-                self.open_last.hide()
+                self.result_actions(False)
+                self.last_key = None
             self.history.delete(key)
             self.refresh_history()
 
@@ -1109,6 +1305,7 @@ class MainWindow(QMainWindow):
             + "  →"
         )
         self.busy.show()
+        self.app_status.setText(self.busy.text().strip(" →"))
         self.worker.cancel.clear()
         self.worker.jobs.put((kind, args))
         if self.stack.currentIndex() == 3:
@@ -1149,10 +1346,16 @@ class MainWindow(QMainWindow):
         def read(key):
             return str(g[key]) if g[key] is not None else "—"
 
-        self.gpu_info.setVisible(bool(g["name"]))
-        self.gpu_info.setText(
+        count = len(self.pending) + int(self.active == "transcribe")
+        caption = PAGES[1] + (f" ({count})" if count else "")
+        self.nav[1].setText("" if self.collapsed else " " + caption)
+        self.nav[1].setToolTip(caption)
+        self.gpu_name.setToolTip(
             f"VRAM  {read('used')} / {read('total')} МиБ      GPU  {read('util')} %      {read('temp')} °C"
         )
+        if device == "cpu":
+            self.gpu_name.setText("Выбран CPU" if self.cuda_ready else "")
+            self.gpu_name.setToolTip("")
         if self.models_page.busy():
             self.app_status.setText("Работа с моделями")
         elif self.active:
@@ -1175,6 +1378,7 @@ class MainWindow(QMainWindow):
     def on_done(self, result, error, cancelled):
         kind = self.active
         self.active = None
+        self.app_status.setText("Готово")
         self.busy.hide()
         status = "Отменено" if cancelled else "Ошибка" if error else "Готово"
         if kind in ("updates", "upgrade"):
@@ -1201,7 +1405,8 @@ class MainWindow(QMainWindow):
             self.bench.finish(result)
         else:
             item = self.tasks.item(self.index, 2)
-            self.stop.setEnabled(False)
+            self.stop.hide()
+            self.repeat.show()
             self.repeat.setEnabled(True)
             self.start.setText("Расшифровать")
             if result:
@@ -1215,8 +1420,8 @@ class MainWindow(QMainWindow):
                 self.elapsed_media = self.total = duration
                 self.update_metrics()
                 item.setData(Qt.UserRole, self.last_key)
-                status += f"  ·  батч {batch}"
-                self.open_last.show()
+                status = "Сохранено в истории"
+                self.result_actions(True)
                 self.bar.setValue(100)
                 self.percent.setText("100 %")
             if self.stack.currentIndex() == 2:
@@ -1231,7 +1436,18 @@ class MainWindow(QMainWindow):
             return
         self.next_job()
         if error and not cancelled:
-            box = QMessageBox(QMessageBox.Warning, "Ошибка обработки", error, QMessageBox.Ok, self)
+            if kind == "transcribe":
+                reason = (
+                    "Проверьте доступ к файлу и нажмите «Повторить»."
+                    if not Path(self.last_path).is_file()
+                    else "Проверьте настройки и нажмите «Повторить». Если сохранился черновик, его можно продолжить в истории."
+                )
+                message = f"Не удалось обработать {Path(self.last_path).name}. {reason}"
+            else:
+                message = error
+            box = QMessageBox(QMessageBox.Warning, "Ошибка обработки", message, QMessageBox.Ok, self)
+            if message != error:
+                box.setDetailedText(error)
             box.setTextFormat(Qt.PlainText)
             box.setAttribute(Qt.WA_DeleteOnClose)
             box.show()

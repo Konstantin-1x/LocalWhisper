@@ -1,6 +1,7 @@
 """Serialize CUDA, model installs and benchmark runs on a dedicated thread."""
 
 import logging
+import sqlite3
 from dataclasses import asdict
 from pathlib import Path
 from queue import Empty, Queue
@@ -167,6 +168,7 @@ class Worker(QThread):
 class Inspector(QThread):
     """Read file headers and detect the CUDA runtime outside the GUI thread."""
 
+    history_rows = Signal(int, object, str)
     hardware = Signal(object)
     found = Signal(object)
     metadata = Signal(str, object, object)
@@ -192,7 +194,14 @@ class Inspector(QThread):
                 return
             try:
                 kind, path = task
-                if kind == "folder":
+                if kind == "search":
+                    seq, history, query, offset = path
+                    try:
+                        rows = history.list(limit=101, offset=offset, query=query)
+                        self.history_rows.emit(seq, rows, "")
+                    except sqlite3.Error as exc:
+                        self.history_rows.emit(seq, [], str(exc))
+                elif kind == "folder":
                     paths = []
                     for file in Path(path).rglob("*"):
                         if self.isInterruptionRequested():

@@ -339,7 +339,7 @@ class ModelsPage(QWidget):
         self.grid.setEnabled(not self.busy())
         if not self.busy():
             self.note.setText(
-                "Качество, скорость и VRAM ориентировочны. Фактические показатели доступны в Benchmark."
+                "Качество, скорость и VRAM ориентировочны. Фактические показатели доступны в разделе «Тест скорости»."
             )
 
     def change_location(self, *, reset=False):
@@ -476,7 +476,7 @@ class ModelsPage(QWidget):
             self.job.wait()
 
 
-def install_selected(names):
+def install_selected(names, *, setup=True):
     """Second phase of Online Setup. Use the same verified resumable transfers as the UI."""
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QDialog, QProgressDialog
@@ -501,16 +501,17 @@ def install_selected(names):
         if dialog.exec() != QDialog.Accepted:
             transfer.cancel.set()
         transfer.wait()
+        if not setup and transfer.cancel.is_set():
+            return 1
         if transfer.error or transfer.cancel.is_set():
             QMessageBox.warning(
                 None,
                 "LocalWhisper",
-                (transfer.error or "Загрузка отменена.")
-                + "\nПриложение установлено. Продолжите загрузку в разделе «Модели».",
+                (transfer.error or "Загрузка отменена.") + "\nПродолжите загрузку в разделе «Модели».",
             )
             return 1
     chosen = next((name for name in names if name != "speaker"), None)
-    if chosen:
+    if chosen and setup:
         prefs = QSettings(str(SETTINGS_DIR / "ui.ini"), QSettings.IniFormat)
         prefs.setValue("model", chosen)
         prefs.setValue("setup/done", True)

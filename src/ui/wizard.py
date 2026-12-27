@@ -1,7 +1,7 @@
 """First launch. Network access is possible only after an explicit button press."""
 
 from PySide6.QtCore import QThread
-from PySide6.QtWidgets import QDialog, QProgressBar
+from PySide6.QtWidgets import QDialog, QProgressBar, QWidget
 
 from src import gpu
 from src import models as catalog
@@ -22,22 +22,25 @@ class Wizard(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Первый запуск · LocalWhisper")
-        self.resize(610, 440)
+        self.resize(610, 340)
         self.ready = False
         self.selected_model = None
         self.job = None
         self.pending_close = False
         layout = column(self, margins=20, spacing=10)
-        layout.addWidget(label("Настройка LocalWhisper", "title"))
-        layout.addWidget(label("1    Видеокарта и библиотеки", "section"))
-        self.device = label("Проверяем оборудование, CUDA и CTranslate2…")
+        layout.addWidget(label("Начало работы", "title"))
+        layout.addWidget(label("Аудио и видео обрабатываются на вашем компьютере.", "section"))
+        self.device = label("Проверяем, как лучше обрабатывать записи…")
         self.device.setWordWrap(True)
         layout.addWidget(self.device)
-        layout.addWidget(label("2    Общая папка моделей", "section"))
+        layout.addWidget(label("Модель распознавания", "section"))
+        self.details_button = button("Изменить модель или папку", self.toggle_details, "link")
+        self.details_button.setCheckable(True)
+        self.details = QWidget()
+        controls = column(self.details)
         self.path = directory_field()
         self.browse = button("Изменить…", self.choose)
-        layout.addLayout(row(self.path, self.browse))
-        layout.addWidget(label("3    Модель распознавания", "section"))
+        controls.addLayout(row(self.path, self.browse))
         self.model = combo(
             [
                 (f"{name}   ·   {catalog.MODELS[name]}", name)
@@ -47,10 +50,13 @@ class Wizard(QDialog):
         )
         self.model.setCurrentIndex(self.model.findData("large-v3"))
         self.model.currentIndexChanged.connect(self.update_model)
-        layout.addWidget(self.model)
+        controls.addWidget(self.model)
         self.detail = label("", "muted")
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
+        layout.addWidget(self.details_button)
+        layout.addWidget(self.details)
+        self.details.hide()
         self.status = label("Можно открыть приложение без загрузки моделей.", "muted")
         self.status.setWordWrap(True)
         self.bar = QProgressBar()
@@ -60,14 +66,20 @@ class Wizard(QDialog):
         layout.addStretch()
         layout.addWidget(self.bar)
         layout.addWidget(self.status)
-        self.later = button("Пропустить", self.reject)
+        self.later = button("Настроить позже", self.reject)
         self.action = button("Скачать", self.start, "primary")
         layout.addLayout(row(self.later, None, self.action))
         self.recommended = None
         self.update_model()
+        self.details_button.setEnabled(False)
         self.probe = Probe(self)
         self.probe.finished.connect(self.detected)
         self.probe.start()
+
+    def toggle_details(self, checked):
+        self.details.setVisible(checked)
+        self.details_button.setText("Скрыть настройки" if checked else "Изменить модель или папку")
+        self.update_model()
 
     def detected(self):
         if self.pending_close:
@@ -78,9 +90,9 @@ class Wizard(QDialog):
         self.ready = bool(data["cuda"])
         description = data["name"] or "GPU не определён"
         if total:
-            description += f"  ·  {total:,} МиБ"
+            description += f"  ·  {total / 1024:.0f} ГБ"
         if self.ready:
-            description += "  ·  CUDA и CTranslate2 доступны"
+            description += "  ·  Ускорение на видеокарте доступно"
         elif data.get("missing"):
             description += (
                 "\nВыбран CPU. После настройки нажмите «Скачать и установить CUDA» внизу окна."
@@ -90,21 +102,21 @@ class Wizard(QDialog):
         else:
             description = "Распознавание на процессоре · CPU INT8"
         self.device.setText(description)
-        self.recommended = (
-            "large-v3"
-            if total >= 10000
-            else "large-v3-turbo"
-            if total >= 6000
-            else "small"
-            if total >= 2000
-            else "tiny"
-        )
+        self.recommended = "large-v3-turbo" if self.ready and total >= 6000 else "small"
+        self.details_button.setEnabled(True)
         self.pick()
 
     def pick(self):
         name = self.recommended or "large-v3"
         if not catalog.installed(name):
-            name = next((key for key in catalog.INDEX if catalog.installed(key)), name)
+            name = next(
+                (
+                    key
+                    for key in catalog.INDEX
+                    if self.model.findData(key) >= 0 and catalog.installed(key)
+                ),
+                name,
+            )
         self.model.setCurrentIndex(self.model.findData(name))
         self.update_model()
 
@@ -115,20 +127,17 @@ class Wizard(QDialog):
     def update_model(self):
         name = self.model.currentData()
         spec = catalog.INDEX[name]
+        installed = catalog.installed(name)
         desc = "Рекомендуем · " if name == self.recommended else ""
-        self.detail.setText(
-            desc
-            + catalog.DETAILS[name][0]
-            + extra_vad(name)
-            + f"\nHugging Face · {spec['repo']} · {spec['license']}"
-            + f"\n{catalog.location(name)}"
+        size = (
+            "Уже на компьютере" if installed else f"Загрузка · {catalog.MODELS[name]}{extra_vad(name)}"
         )
-        self.action.setText(
-            "Проверить и открыть"
-            if catalog.installed(name)
-            else f"Скачать {catalog.MODELS[name]} и открыть"
-        )
-        self.action.setEnabled(True)
+        info = f"{desc}{name}\n{catalog.DETAILS[name][0]}\n{size}"
+        if self.details_button.isChecked():
+            info += f"\nHugging Face · {spec['repo']} · {spec['license']}"
+        self.detail.setText(info if self.recommended else "Подбираем модель…")
+        self.action.setText("Проверить и открыть" if installed else "Скачать и открыть")
+        self.action.setEnabled(self.recommended is not None and not self.job)
 
     def start(self):
         if self.job:
@@ -165,7 +174,7 @@ class Wizard(QDialog):
         self.update_model()
         self.status.setText("Загрузка отменена." if job.cancel.is_set() else job.error[:220])
         self.status.setToolTip(job.error)
-        self.later.setText("Пропустить")
+        self.later.setText("Настроить позже")
 
     def reject(self):
         if self.job:

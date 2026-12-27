@@ -36,6 +36,88 @@ class DesktopTests(unittest.TestCase):
         self.win.show()
         QTest.qWait(50)
 
+    def test_result_actions_and_reading(self):
+        w = self.win
+        self.assertTrue(w.output.isHidden())
+        w.format.setCurrentIndex(1)
+        self.assertFalse(w.output.isHidden())
+        self.assertTrue(w.advanced.isHidden())
+        key = w.history.save(
+            "notes.wav",
+            {"model": "tiny"},
+            dict(duration=10, segments=[dict(start=0, end=2, text="Привет", speaker="Анна", words=[])]),
+        )
+        w.last_key = key
+        w.copy_result()
+        self.assertEqual(self.app.clipboard().text(), "Анна: Привет")
+        with patch(
+            "src.ui.QFileDialog.getSaveFileName",
+            return_value=(str(self.root / "quick"), "TXT · Чистый текст (*.txt)"),
+        ):
+            w.export_result()
+        self.assertIn("Привет", (self.root / "quick.txt").read_text("utf8"))
+        self.assertEqual(w.stack.currentIndex(), 0)
+        w.open_result()
+        w.editor.read_mode.click()
+        self.assertEqual(w.editor.reading.toPlainText(), "Анна: Привет")
+        self.assertTrue(w.editor.reading.isReadOnly())
+        w.editor.read_mode.click()
+        self.assertTrue(w.editor.view.isVisible())
+        from PySide6.QtCore import Qt
+
+        w.editor.view.setFocus()
+        QTest.keyClick(w.editor.view, Qt.Key_F, Qt.ControlModifier)
+        self.assertTrue(w.editor.search.hasFocus())
+        QTest.keyClick(w.editor.search, Qt.Key_H, Qt.ControlModifier)
+        self.assertTrue(w.editor.replacement.hasFocus())
+        QTest.keyClick(w.editor.replacement, Qt.Key_Space)
+        self.assertEqual(w.editor.replacement.text(), " ")
+
+    def test_missing_download_and_continue(self):
+        w = self.win
+        with (
+            patch("src.models.installed", return_value=False),
+            patch("src.ui.install_selected", return_value=0) as download,
+        ):
+            with patch.object(w, "confirm_download", return_value=True):
+                self.assertTrue(w.ready(["tiny", "speaker"]))
+                download.assert_called_once_with(["tiny", "speaker"], setup=False)
+
+    def test_history_filter_and_draft(self):
+        w = self.win
+        key = w.history.save(
+            "notes.wav",
+            {"model": "tiny"},
+            dict(duration=60, segments=[dict(text="Запись")]),
+            state="partial",
+        )
+        w.history.save("second.wav", {"model": "tiny"}, dict(duration=5, segments=[]))
+        w.show_page(2)
+        self.assertTrue(w.resume_button.isHidden())
+        w.history_search.setText("ЗАПИСЬ")
+        from scripts.verify_app import wait
+
+        wait(lambda: w.log.rowCount() == 1, 5)
+        self.assertEqual(w.log.rowCount(), 1)
+        self.assertTrue(w.resume_button.isVisible())
+        with patch("src.ui.QInputDialog.getText", return_value=("Звонок", True)):
+            w.rename_record()
+        self.assertEqual(w.history.get(key)["title"], "Звонок")
+        self.assertEqual(w.history.get(key)["path"], "notes.wav")
+
+    def test_download_declined(self):
+        w = self.win
+        w.set_files(["sample.wav"])
+        with (
+            patch("src.models.installed", return_value=False),
+            patch.object(w, "confirm_download", return_value=False),
+            patch("src.ui.install_selected") as download,
+        ):
+            w.enqueue()
+            download.assert_not_called()
+            self.assertEqual(w.selected, ["sample.wav"])
+            self.assertFalse(w.pending)
+
     def test_local_terms_and_check(self):
         w = self.win
         self.assertEqual(w.dictionary_terms(), "")

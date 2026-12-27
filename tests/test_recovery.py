@@ -274,3 +274,20 @@ def test_resume_seek_and_waveform(tmp_path, monkeypatch, verified):
     cache = tmp_path / "cache" / f"wave-{fingerprint(path)}.f32"
     # Never publish the waveform for a partial suffix as the full waveform.
     assert cache.exists() is not verified
+
+
+def test_history_search_and_title(tmp_path):
+    db = History(tmp_path / "db")
+    key = db.save(
+        "Июнь.wav",
+        {"model": "tiny"},
+        {"duration": 42, "segments": [{"text": "Итоги"}, {"text": "Совещание 100%"}]},
+    )
+    db.rename(key, "Звонок")
+    for term in ("звонок", "ИЮНЬ", "совещАНИЕ", "100%"):
+        (row,) = db.list(query=term)
+        assert row["title"] == "Звонок" and row["preview"] == "Итоги" and row["duration"] == 42
+    assert db.get(key)["path"] == "Июнь.wav"
+    db.update(key, [{"text": "Другой текст"}])
+    assert not db.list(query="совещание")
+    assert db.list(query="другой")

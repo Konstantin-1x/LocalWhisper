@@ -18,13 +18,22 @@ def start():
 
         main()
         return 0
-    from PySide6.QtGui import QIcon
+    from PySide6.QtGui import QFont, QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from src.ui import MainWindow
     from src.ui.wizard import Wizard
 
     app = QApplication(sys.argv)
+    if app.platformName() == "offscreen" and sys.platform == "win32":
+        import os
+
+        from PySide6.QtGui import QFontDatabase
+
+        fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        for name in ("segoeui.ttf", "segoeuib.ttf", "seguisb.ttf"):
+            QFontDatabase.addApplicationFont(str(fonts / name))
+        app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("LocalWhisper")
     app.setApplicationVersion(VERSION)
     app.setQuitOnLastWindowClosed(False)

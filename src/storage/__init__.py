@@ -43,6 +43,8 @@ class History:
                 )
             """)
 
+            if "title" not in {r[1] for r in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN title TEXT NOT NULL DEFAULT ''")
             if "state" not in {r[1] for r in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN state TEXT NOT NULL DEFAULT 'done'")
             db.execute("""CREATE TABLE IF NOT EXISTS segments (
@@ -92,13 +94,25 @@ class History:
             self._rows(db, key, enumerate(segments[start:], start))
             return key
 
-    def list(self, limit=-1, offset=0):
+    def rename(self, key, title):
         with self._connection() as db:
+            db.execute("UPDATE jobs SET title=? WHERE id=?", (title.strip(), key))
+
+    def list(self, limit=-1, offset=0, query=""):
+        with self._connection() as db:
+            db.create_function("fold", 1, lambda value: (value or "").casefold())
+            sql = """SELECT id,path,title,created,model,state,json_extract(result,'$.duration') AS duration,
+                coalesce((SELECT json_extract(payload,'$.text') FROM segments WHERE job=jobs.id ORDER BY pos LIMIT 1),
+                json_extract(result,'$.segments[0].text'),'') AS preview FROM jobs"""
+            if query.strip():
+                sql += """ WHERE instr(fold(title),:term) OR instr(fold(path),:term)
+                    OR EXISTS (SELECT 1 FROM segments WHERE job=jobs.id AND instr(fold(json_extract(payload,'$.text')),:term))
+                    OR EXISTS (SELECT 1 FROM json_each(jobs.result,'$.segments') WHERE instr(fold(json_extract(value,'$.text')),:term))"""
+            sql += " ORDER BY id DESC LIMIT :limit OFFSET :offset"
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT id,path,created,model,state FROM jobs ORDER BY id DESC LIMIT ? OFFSET ?",
-                    (limit, offset),
+                    sql, dict(term=query.strip().casefold(), limit=limit, offset=offset)
                 )
             ]
 
@@ -112,7 +126,9 @@ class History:
     def get(self, job_id):
         with self._connection() as db:
             db.execute("BEGIN")
-            row = db.execute("SELECT path,settings,result FROM jobs WHERE id=?", (job_id,)).fetchone()
+            row = db.execute(
+                "SELECT path,title,settings,result FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
             if row is None:
                 raise KeyError(job_id)
             result = json.loads(row["result"])
@@ -123,7 +139,10 @@ class History:
                         "SELECT payload FROM segments WHERE job=? ORDER BY pos", (job_id,)
                     )
                 ]
-            return dict(path=row["path"], settings=json.loads(row["settings"]), result=result)
+            record = dict(path=row["path"], settings=json.loads(row["settings"]), result=result)
+            if row["title"]:
+                record["title"] = row["title"]
+            return record
 
     def update(self, job_id, segments, changed=None):
         with self._connection() as db:
