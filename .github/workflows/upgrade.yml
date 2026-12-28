@@ -1,0 +1,28 @@
+name: Published Windows upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/upgrade.yml
+      - scripts/check_published.py
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Generate speech on the disposable Windows host
+        shell: powershell
+        run: ./scripts/sample.ps1
+      - name: Install rc.5, transcribe, upgrade to rc.9 and uninstall
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -X utf8 -u scripts/check_published.py
