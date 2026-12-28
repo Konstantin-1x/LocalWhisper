@@ -49,6 +49,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,6 +75,24 @@ jobs:
           .\.venv\Scripts\python.exe -m scripts.reproduce
       - name: Verify setup on loopback, CPU, CUDA and upgrade
         run: .\.venv\Scripts\python.exe -m scripts.check_setup
+      - name: Attest the five final release files
+        uses: actions/attest@v4
+        with:
+          create-storage-record: false
+          subject-path: |
+            release/online/LocalWhisper-Online-Setup-x64.exe
+            release/online/app.zip
+            release/online/cuda.zip
+            release/online/SHA256SUMS.txt
+            release/online/build-info.json
+      - name: Verify published provenance before creating the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($name in @("LocalWhisper-Online-Setup-x64.exe","app.zip","cuda.zip","SHA256SUMS.txt","build-info.json")) {
+            gh attestation verify "release/online/$name" --repo $env:GITHUB_REPOSITORY --source-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Publish tagged artifacts
         env:
           GH_TOKEN: ${{ github.token }}

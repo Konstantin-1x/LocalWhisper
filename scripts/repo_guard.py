@@ -44,7 +44,10 @@ def check():
                 ".txt",
             }
             if (
-                (path.suffix not in permitted and name not in (".gitignore", ".gitattributes"))
+                (
+                    path.suffix not in permitted
+                    and name not in (".gitignore", ".gitattributes", "LICENSE")
+                )
                 or any(
                     part
                     in (

@@ -55,7 +55,13 @@ def package(root=None, release=Path("release/online")):
     if subsystem != 2:
         raise RuntimeError("Expected a Windows GUI executable")
     files = [f for f in root.rglob("*") if f.is_file()]
+    notices = root / "_internal/notices"
+    for name in ("LICENSE", "INDEX.txt", "PRIVACY.md", "THIRD_PARTY.md", "Python.txt", "NVML.txt"):
+        if not (notices / name).is_file():
+            raise ValueError(f"Missing release notice: {name}")
     for file in files:
+        if "virtualkeyboard" in file.name.lower():
+            raise ValueError(f"Unexpected Qt Virtual Keyboard component: {file}")
         if file.suffix.lower() in {
             ".bin",
             ".pt",

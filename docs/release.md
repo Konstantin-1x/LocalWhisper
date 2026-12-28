@@ -16,6 +16,8 @@
 
 Предварительная сборка без цифровой подписи. Сверьте SHA-256 с SHA256SUMS.txt. Для установки нужен интернет. Распознавание работает локально.
 
+[Code signing policy](https://github.com/Konstantin-1x/LocalWhisper/blob/main/docs/SIGNING.md) · [Конфиденциальность](https://github.com/Konstantin-1x/LocalWhisper/blob/main/docs/PRIVACY.md)
+
 ## Локальная проверка перед выпуском
 
 Из корня проекта в окружении сборки выполните по порядку
