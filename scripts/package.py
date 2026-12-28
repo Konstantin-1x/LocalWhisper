@@ -62,6 +62,9 @@ def package(root=None, release=Path("release/online")):
     for file in files:
         if "virtualkeyboard" in file.name.lower():
             raise ValueError(f"Unexpected Qt Virtual Keyboard component: {file}")
+        if file.name.lower().startswith("cudnn") and file.suffix.lower() == ".dll":
+            if file.relative_to(root).parts[:2] != ("_internal", "nvidia"):
+                raise ValueError(f"cuDNN outside the optional runtime: {file}")
         if file.suffix.lower() in {
             ".bin",
             ".pt",

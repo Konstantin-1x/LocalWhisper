@@ -19,6 +19,9 @@ a=Analysis([str(root/'main.py')],pathex=[str(root)],binaries=bins,datas=datas,
     excludes=['torch','tensorflow','matplotlib','IPython','pytest','tkinter','scipy','setuptools','PySide6.QtWebEngineCore'])
 # The application uses native Windows input, not the optional GPL-only Qt keyboard.
 a.binaries=[f for f in a.binaries if 'virtualkeyboard' not in f[0].lower()]
+# CTranslate2 ships another cuDNN loader. Use only the matched NVIDIA runtime.
+a.binaries=[f for f in a.binaries if Path(f[0]).name.lower() != 'cudnn64_9.dll'
+            or Path(f[0]).parts[0].lower() == 'nvidia']
 a.datas=[f for f in a.datas if not f[0].lower().endswith(('.onnx','.bin','.safetensors','.pt','.tflite'))]
 pyz=PYZ(a.pure)
 exe=EXE(pyz,a.scripts,[],exclude_binaries=True,name='LocalWhisper',debug=False,strip=False,upx=False,console=False,
