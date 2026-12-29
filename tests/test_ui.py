@@ -328,6 +328,31 @@ class DesktopTests(unittest.TestCase):
         w.tasks.selectRow(0)
         self.assertFalse(w.open_queue.isEnabled())
 
+    def test_memory_error_names_failed_file_and_continues_queue(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        from scripts.verify_app import wait
+
+        w = self.win
+        paths = [self.root / name for name in ("failed.wav", "next.wav")]
+        for path in paths:
+            path.touch()
+        w.add_files([str(path) for path in paths])
+        result = dict(duration=2, batch=1, segments=[dict(start=0, end=1, text="OK", words=[])])
+        with (
+            patch("src.models.installed", return_value=True),
+            patch("src.transcription.Engine.run", side_effect=[MemoryError(), result]),
+        ):
+            w.start.click()
+            wait(lambda: not w.active and not w.pending, 10)
+        self.assertIsNone(w.queue_key(0))
+        self.assertEqual(w.history.get(w.queue_key(1))["path"], str(paths[1]))
+        (box,) = [b for b in w.findChildren(QMessageBox) if b.isVisible()]
+        self.assertIn("failed.wav", box.text())
+        self.assertNotIn("next.wav", box.text())
+        self.assertIn("оперативной памяти", box.text())
+        box.accept()
+
     def test_result_routes_in_ci(self):
         from PySide6.QtCore import Qt
 

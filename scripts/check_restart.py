@@ -52,14 +52,19 @@ def child(folder, resume):
             app.processEvents()
 
 
-def main():
+def main(hours=0):
     Path("build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="build") as tmp:
         folder = Path(tmp).resolve()
         with wave.open("data/sample.wav") as src, wave.open(str(folder / "long.wav"), "wb") as out:
             out.setparams(src.getparams())
             clip = src.readframes(src.getnframes())
-            for _ in range(40):
+            repeats = 40
+            if hours:
+                from math import ceil
+
+                repeats = ceil(hours * 3600 * src.getframerate() / src.getnframes())
+            for _ in range(repeats):
                 out.writeframes(clip)
             duration = out.getnframes() / out.getframerate()
         env = dict(os.environ, LOCALWHISPER_HOME=str(folder), QT_QPA_PLATFORM="offscreen")
@@ -108,8 +113,12 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        main()
+    if sys.argv[1:2] not in (["start"], ["resume"]):
+        import argparse
+
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--hours", type=int, choices=(2, 4), default=0)
+        main(parser.parse_args().hours)
     else:
         folder = Path(os.environ["LOCALWHISPER_HOME"]).resolve()
         if (

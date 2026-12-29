@@ -122,6 +122,20 @@ def test_batch_cache(tmp_path, monkeypatch):
     assert all(call.kwargs["calibration"] for call in engine._infer.call_args_list[1:])
 
 
+def test_calibration_cache_disk_full_does_not_abort_recognition(tmp_path, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    monkeypatch.setattr(core, "SETTINGS_DIR", tmp_path)
+    engine = transcription.Engine()
+    engine._infer = Mock(return_value=([{"text": "speech"}], "ru"))
+    write = Mock(side_effect=OSError(errno.ENOSPC, "disk full"))
+    monkeypatch.setattr(Path, "write_text", write)
+    choice = engine.tune(range(31 * RATE), Settings(), Event())
+    assert choice.batch in (4, 8, 16)
+    write.assert_called_once()
+
+
 def test_calibration_sends_sixteen_explicit_clips(monkeypatch):
     from types import SimpleNamespace
 
@@ -247,6 +261,108 @@ def test_cancel_before_first_timer(tmp_path, monkeypatch):
     (row,) = history.list()
     assert history.incomplete(row["id"])
     assert history.get(row["id"])["result"]["segments"][0]["text"] == "saved"
+
+
+@pytest.mark.parametrize("failure", [MemoryError(), RuntimeError("CUDA out of memory")])
+def test_memory_exhaustion_before_first_timer(tmp_path, monkeypatch, failure):
+    path = tmp_path / "memory.wav"
+    path.touch()
+    audio = np.zeros(3 * RATE, dtype=np.float32)
+    monkeypatch.setattr(transcription, "windows", lambda *_: iter([(0, audio, 3)]))
+    worker = Worker(History(tmp_path / "db"))
+    worker.last = 0
+    worker.engine = transcription.Engine()
+    worker.engine.load = Mock()
+
+    def stop(audio, offset, settings, language, tick, cancel, partial):
+        partial(dict(start=0, end=1, text="saved"))
+        raise failure
+
+    worker.engine._infer = stop
+    with pytest.raises(type(failure)):
+        worker.process("transcribe", (str(path), Settings(batch=1), "", ""))
+    reopened = History(tmp_path / "db")
+    (row,) = reopened.list()
+    assert row["state"] == "partial"
+    assert reopened.get(row["id"])["result"]["segments"][0]["text"] == "saved"
+
+
+def test_sqlite_full_rolls_back_draft(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+
+    from src.ui.worker import resource_error
+
+    history = History(tmp_path / "db")
+    settings = {"model": "tiny"}
+    draft = {"duration": 1, "segments": [{"text": "original"}]}
+    key = history.save("input.wav", settings, draft, state="partial")
+    connect = history._connection
+
+    @contextmanager
+    def limited():
+        with connect() as db:
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            db.execute(f"PRAGMA max_page_count={pages}")
+            yield db
+
+    monkeypatch.setattr(history, "_connection", limited)
+    with pytest.raises(sqlite3.OperationalError) as error:
+        history.save(
+            "input.wav", settings, {"duration": 2, "segments": [{"text": "a" * 500000}]}, key=key
+        )
+    assert error.value.sqlite_errorcode == sqlite3.SQLITE_FULL
+    assert "места на диске" in resource_error(error.value, "cpu")
+    reopened = History(tmp_path / "db")
+    assert reopened.incomplete(key)
+    assert reopened.get(key)["result"] == draft
+    with reopened._connection() as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_disk_full_during_export_preserves_history(tmp_path, monkeypatch):
+    import errno
+
+    from src.ui import worker as jobs
+
+    path = tmp_path / "sample.wav"
+    path.touch()
+    worker = Worker(History(tmp_path / "db"))
+    worker.engine = Mock()
+    result = dict(segments=[{"text": "finished"}], batch=1, duration=5)
+    worker.engine.run.return_value = result
+    monkeypatch.setattr(jobs, "export", Mock(side_effect=OSError(errno.ENOSPC, "disk full")))
+    key, _, _, target, warning = worker.process(
+        "transcribe", (str(path), Settings(), str(tmp_path), "TXT · Чистый текст")
+    )
+    assert not target and "сохранён в истории" in warning and "Освободите место" in warning
+    assert not path.with_suffix(".txt").exists()
+    assert worker.history.get(key)["result"] == result
+
+
+@pytest.mark.parametrize("end", [1, 3])
+def test_retry_after_vram_error_keeps_new_phrases_once(tmp_path, monkeypatch, end):
+    audio = np.zeros(3 * RATE, dtype=np.float32)
+    monkeypatch.setattr(transcription, "windows", lambda *_: iter([(0, audio, 3)]))
+    monkeypatch.setattr(core, "DATA", tmp_path)
+    (tmp_path / "cache").mkdir()
+    path = tmp_path / "speech.wav"
+    path.touch()
+    engine = transcription.Engine()
+    engine.load = Mock()
+    saved = []
+
+    def infer(audio, offset, settings, language, tick, cancel, partial):
+        if settings.batch == 8:
+            partial(dict(start=0, end=end, text="first"))
+            raise RuntimeError("CUDA out of memory")
+        assert settings.batch == 4 and offset == 1 and len(audio) == 2 * RATE
+        return [dict(start=1, end=3, text="second")], "ru"
+
+    engine._infer = infer
+    result = engine.run(path, Settings(batch=8), Mock(), Event(), checkpoint=saved.append)
+    assert saved[0]["duration"] == end
+    assert [s["text"] for s in result["segments"]] == (["first"] if end == 3 else ["first", "second"])
 
 
 @pytest.mark.parametrize("verified", [True, False])

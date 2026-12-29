@@ -1503,15 +1503,16 @@ class MainWindow(QMainWindow):
         if self.closing:
             self.close()
             return
-        self.next_job()
         if error and not cancelled:
             if kind == "transcribe":
                 reason = (
                     "Проверьте доступ к файлу и нажмите «Повторить»."
                     if not Path(self.last_path).is_file()
-                    else "Проверьте настройки и нажмите «Повторить». Если сохранился черновик, его можно продолжить в истории."
+                    else "Если сохранился черновик, его можно продолжить в истории."
                 )
-                message = f"Не удалось обработать {Path(self.last_path).name}. {reason}"
+                if self.pending:
+                    reason = "Очередь продолжит работу. Проверьте черновик в истории."
+                message = f"Не удалось обработать {Path(self.last_path).name}. {error[:300]}\n{reason}"
             else:
                 message = error
             box = QMessageBox(QMessageBox.Warning, "Ошибка обработки", message, QMessageBox.Ok, self)
@@ -1520,6 +1521,7 @@ class MainWindow(QMainWindow):
             box.setTextFormat(Qt.PlainText)
             box.setAttribute(Qt.WA_DeleteOnClose)
             box.show()
+        self.next_job()
 
     def closeEvent(self, event):
         if QApplication.focusWidget():

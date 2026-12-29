@@ -1,5 +1,6 @@
 """Serialize CUDA, model installs and benchmark runs on a dedicated thread."""
 
+import errno
 import logging
 import sqlite3
 from dataclasses import asdict
@@ -15,6 +16,22 @@ from src.core import Cancelled
 from src.exporters import FORMATS, export
 
 from .widgets import EXTENSIONS
+
+
+def resource_error(exc, device):
+    from src.transcription import is_oom
+
+    if (
+        getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+        or getattr(exc, "errno", None) == errno.ENOSPC
+        or getattr(exc, "winerror", None) in (39, 112)
+    ):
+        return "Недостаточно места на диске. Освободите место для истории и временных файлов."
+    if is_oom(exc):
+        if isinstance(exc, MemoryError) or device == "cpu" or "bad_alloc" in str(exc):
+            return "Недостаточно оперативной памяти. Закройте лишние приложения или выберите меньшую модель."
+        return "Недостаточно видеопамяти. Выберите меньшую модель или переключитесь на CPU."
+    return ""
 
 
 class Worker(QThread):
@@ -136,7 +153,12 @@ class Worker(QThread):
                 target = str(dest)
             except Exception as exc:
                 logging.exception("Automatic transcript export failed")
-                warning = f"Текст сохранён в истории. Не удалось экспортировать файл. {exc}"
+                reason = (
+                    "Освободите место в папке экспорта."
+                    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+                    else str(exc)
+                )
+                warning = f"Текст сохранён в истории. Не удалось экспортировать файл. {reason}"
         return key, data["batch"], data["duration"], target, warning
 
     def release(self):
@@ -164,7 +186,12 @@ class Worker(QThread):
                 self.done.emit(None, "", True)
             except Exception as e:
                 logging.exception("Background job %s failed", kind)
-                self.done.emit(None, str(e) or type(e).__name__, self.cancel.is_set())
+                message = ""
+                if kind == "transcribe":
+                    message = resource_error(e, args[1].device)
+                    if message:
+                        self.release()
+                self.done.emit(None, message or str(e) or type(e).__name__, self.cancel.is_set())
 
 
 class Inspector(QThread):

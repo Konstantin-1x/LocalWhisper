@@ -10,9 +10,15 @@ from src.models import folder, installed
 
 
 def is_oom(error):
-    return any(
+    return isinstance(error, MemoryError) or any(
         token in str(error).lower()
-        for token in ("out of memory", "out_of_memory", "alloc_failed", "cudaerrormemoryallocation")
+        for token in (
+            "out of memory",
+            "out_of_memory",
+            "alloc_failed",
+            "cudaerrormemoryallocation",
+            "std::bad_alloc",
+        )
     )
 
 
@@ -186,7 +192,12 @@ class Engine:
         if not timings:
             return settings
         best = min(timings)[1]
-        target.write_text(str(best))
+        try:
+            target.write_text(str(best))
+        except OSError:
+            import logging
+
+            logging.warning("Could not cache batch calibration", exc_info=True)
         return replace(settings, batch=best)
 
     def run(
@@ -332,14 +343,21 @@ class Engine:
                 except Cancelled:
                     save_pending()
                     raise
-                except RuntimeError as exc:
-                    if not retry or settings.batch <= 1 or not is_oom(exc):
+                except (RuntimeError, MemoryError) as exc:
+                    if not is_oom(exc):
+                        raise
+                    # Preserve completed phrases even before the first 45-second timer.
+                    save_pending()
+                    if not retry or settings.batch <= 1 or isinstance(exc, MemoryError):
                         raise
                 # Drop traceback references before releasing CUDA buffers.
                 if committed > len(segments):
                     segments.extend(pending[: committed - len(segments)])
                     audio = audio[round((restart_at - offset) * RATE) :]
                     offset = restart_at
+                    if not len(audio):
+                        parts, detected = [], language
+                        break
                 settings = replace(settings, batch=settings.batch // 2)
                 if partial:
                     partial(None)
