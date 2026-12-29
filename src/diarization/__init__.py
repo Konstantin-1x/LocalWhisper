@@ -106,12 +106,14 @@ def _label(segments, turns):
         nonlocal pos
         while pos + 1 < len(turns) and turns[pos].end < start:
             pos += 1
-        best, score = None, float("-inf")
+        best, score = None, (float("-inf"), float("-inf"))
         for index in range(max(0, pos - 1), len(turns)):
             t = turns[index]
             overlap = min(t.end, end) - max(t.start, start)
-            if overlap > score:
-                score, best = overlap, t.speaker
+            # Prefer a short interjection over an enclosing turn on equal word coverage.
+            rank = (overlap, -(t.end - t.start))
+            if rank > score:
+                score, best = rank, t.speaker
             if t.start > end:
                 break
         return names.setdefault(best, f"Спикер {len(names) + 1}")
@@ -143,10 +145,16 @@ def _label(segments, turns):
     segments[:] = labeled
 
 
-def assign(path: str, segments: list, cancel, audio=None, prepared=None):
+def assign(path: str, segments: list, cancel, audio=None, prepared=None, speaker_count=0):
     if not segments:
         return
     _check(cancel)
+    if type(speaker_count) is not int or not 0 <= speaker_count <= 32:
+        raise ValueError("Укажите от 1 до 32 участников или выберите автоматический режим.")
+    if speaker_count == 1:
+        for seg in segments:
+            seg["speaker"] = "Спикер 1"
+        return
     if not installed():
         raise RuntimeError("Скачайте модель для диаризации в разделе «Модели».")
     from src.core import ROOT, TEMP
@@ -167,7 +175,7 @@ def assign(path: str, segments: list, cancel, audio=None, prepared=None):
                         pcm.write(chunk)
         _check(cancel)
         with subprocess.Popen(
-            [sys.executable, *args, work],
+            [sys.executable, *args, str(speaker_count), work],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

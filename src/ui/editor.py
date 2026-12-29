@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QLineEdit,
+    QListWidget,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QSizePolicy,
@@ -192,7 +194,8 @@ class Editor(QWidget):
         self.view.verticalScrollBar().valueChanged.connect(lambda: self.resize_timer.start())
         self.undo = button("Отменить", lambda: self.move_history(False))
         self.redo = button("Повторить", lambda: self.move_history(True))
-        self.rename = button("Спикеры", self.change_name)
+        self.rename = button("Спикеры", self.speaker_menu)
+        self.rename.setToolTip("Переименовать или объединить спикеров во всей записи")
         self.retime = button("Метки", self.edit_time)
         self.join = button("Объединить", self.merge)
         self.join.setToolTip("Объединить со следующей фразой")
@@ -419,6 +422,71 @@ class Editor(QWidget):
         self.timer.stop()
         return self.finish_job()
 
+    def speaker_menu(self):
+        menu = QMenu(self)
+        menu.addAction("Переименовать во всей записи…", self.change_name)
+        merge = menu.addAction("Объединить спикеров…", self.merge_speakers)
+        merge.setEnabled(len({s.get("speaker") for s in self.model.segments if s.get("speaker")}) > 1)
+        menu.exec(self.rename.mapToGlobal(self.rename.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def merge_speakers(self):
+        names = list(dict.fromkeys(s["speaker"] for s in self.model.segments if s.get("speaker")))
+        if len(names) < 2:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Объединить спикеров")
+        dialog.setMinimumWidth(360)
+        layout = column(dialog, margins=16)
+        keep = combo(names)
+        index = self.view.currentIndex().row()
+        if index >= 0:
+            keep.setCurrentText(self.model.segments[index].get("speaker", ""))
+        layout.addWidget(label("Какое имя оставить?"))
+        layout.addWidget(keep)
+        layout.addWidget(label("Какие голоса принадлежат этому человеку?"))
+        choices = QListWidget()
+        choices.setSelectionMode(QAbstractItemView.MultiSelection)
+        layout.addWidget(choices)
+        apply = button("Объединить", dialog.accept, "primary")
+        layout.addLayout(row(button("Отмена", dialog.reject), None, apply))
+
+        def refresh():
+            choices.clear()
+            choices.addItems([name for name in names if name != keep.currentText()])
+            apply.setEnabled(False)
+
+        keep.currentTextChanged.connect(refresh)
+        choices.itemSelectionChanged.connect(lambda: apply.setEnabled(bool(choices.selectedItems())))
+        refresh()
+        if dialog.exec() == QDialog.Accepted:
+            self.replace_speakers({item.text() for item in choices.selectedItems()}, keep.currentText())
+        dialog.deleteLater()
+
+    def replace_speakers(self, sources, target):
+        if not target or target in sources:
+            return
+        merge = any(s.get("speaker") == target for s in self.model.segments)
+        changes = {
+            i: {"speaker": target}
+            for i, s in enumerate(self.model.segments)
+            if s.get("speaker") in sources
+        }
+        if (
+            merge
+            and QMessageBox.question(
+                self,
+                "Объединить спикеров",
+                f"Перенести реплики ({len(changes)}) к спикеру «{target}» во всей записи? Изменение можно отменить.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        if changes:
+            self.model.patch("Объединение спикеров" if merge else "Переименование", changes)
+
     def change_name(self):
         names = list(dict.fromkeys(s["speaker"] for s in self.model.segments if s.get("speaker")))
         selected = self.view.currentIndex().row()
@@ -434,14 +502,7 @@ class Editor(QWidget):
         if ok:
             new, ok = QInputDialog.getText(self, "Переименовать", "Новое имя", text=old)
             if ok and new.strip():
-                self.model.patch(
-                    "Переименование",
-                    {
-                        i: {"speaker": new.strip()}
-                        for i, s in enumerate(self.model.segments)
-                        if s.get("speaker") == old
-                    },
-                )
+                self.replace_speakers({old}, new.strip())
 
     def find(self):
         token = self.search.text().casefold()

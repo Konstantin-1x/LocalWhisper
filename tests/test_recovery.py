@@ -37,7 +37,7 @@ def test_partial_resume_and_diarization(tmp_path, monkeypatch):
     destination = tmp_path / "export"
     destination.mkdir()
     (destination / "media.txt").write_text("keep")
-    args = (str(path), Settings(diarize=True), str(destination), "TXT · Чистый текст")
+    args = (str(path), Settings(diarize=True, speaker_count=3), str(destination), "TXT · Чистый текст")
     with pytest.raises(RuntimeError, match="interrupted"):
         worker.process("transcribe", args)
     (row,) = history.list()
@@ -48,13 +48,14 @@ def test_partial_resume_and_diarization(tmp_path, monkeypatch):
     restarted.last = 0
     restarted.engine = worker.engine
     worker = restarted
-    args = (str(path), Settings(diarize=True), "", "")
+    args = (str(path), Settings(**history.get(key)["settings"]), "", "")
     assert history.get(key)["result"]["duration"] == 1
     monkeypatch.setattr(transcription, "windows", lambda *_: iter([(0, audio, 2), (1, audio, 2)]))
 
-    def fail(*args, prepared):
+    def fail(*args, prepared, speaker_count):
         from pathlib import Path
 
+        assert speaker_count == 3
         assert Path(prepared).stat().st_size == 2 * RATE * 4
         raise RuntimeError("speaker failure")
 
@@ -225,9 +226,10 @@ def test_save_inside_window_and_resume(tmp_path, monkeypatch):
 
     engine._infer = retry
 
-    def speakers(*args, prepared):
+    def speakers(*args, prepared, speaker_count):
         from pathlib import Path
 
+        assert speaker_count == 0
         assert Path(prepared).stat().st_size == 6 * RATE * 4
 
     monkeypatch.setattr(diarization, "assign", speakers)

@@ -220,7 +220,7 @@ class Engine:
 
         with ExitStack() as stack:
             pcm = None
-            if settings.diarize:
+            if settings.diarize and settings.speaker_count != 1:
                 folder = stack.enter_context(TemporaryDirectory(dir=TEMP))
                 pcm = stack.enter_context((Path(folder) / "speech.pcm").open("wb"))
             return self._run(
@@ -392,7 +392,14 @@ class Engine:
 
             if phase:
                 phase("Разделение по спикерам")
-            pcm.close()
-            assign(path, segments, cancel, prepared=pcm.name)
+            if pcm is not None:
+                pcm.close()
+            assign(
+                path,
+                segments,
+                cancel,
+                prepared=pcm.name if pcm is not None else None,
+                speaker_count=settings.speaker_count,
+            )
         progress(duration, duration)
         return dict(segments=segments, duration=duration, language=language, batch=settings.batch)

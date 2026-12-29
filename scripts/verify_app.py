@@ -169,6 +169,13 @@ def verify(w):
                 w.device.setCurrentIndex(w.device.findData("cpu"))
             w.words.setChecked(True)
             w.diarize.setChecked("--speakers" in sys.argv)
+            if "--speaker-count" in sys.argv:
+                count = int(sys.argv[sys.argv.index("--speaker-count") + 1])
+                if not w.diarize.isChecked() or not 1 <= count <= 32:
+                    raise ValueError("Use --speakers --speaker-count 1..32")
+                index = w.speaker_count.findData(count)
+                w.speaker_count.setCurrentIndex(index if index >= 0 else w.speaker_count.findData(-1))
+                w.custom_count.setValue(count)
             w.format.setCurrentIndex(0)
             w.add_files([str(path)])
             wait(lambda: bool(w.selected))
@@ -183,6 +190,10 @@ def verify(w):
             assert segments and any(s.get("words") for s in segments)
             if "--speakers" in sys.argv:
                 assert any(s.get("speaker") for s in segments)
+                report["speakers"] = len({s["speaker"] for s in segments if s.get("speaker")})
+                if "--speaker-count" in sys.argv:
+                    assert w.history.get(w.last_key)["settings"]["speaker_count"] == count
+                    assert report["speakers"] <= count
             for i, (fmt, ext) in enumerate(FORMATS.items()):
                 export(DATA / "temp" / f"check-{i}.{ext}", fmt, segments)
             report.update(

@@ -11,8 +11,6 @@ from unittest.mock import patch
 
 
 def evaluate(audio, reference, language, profile):
-    import sherpa_onnx as so
-
     from scripts.score_speech import score
     from src import diarization
     from src.audio import windows
@@ -26,20 +24,24 @@ def evaluate(audio, reference, language, profile):
     with (profile / "audio.pcm").open("wb") as pcm:
         for _, samples, _ in windows(str(audio), cancel):
             pcm.write(samples)
-    # The reference count is an experimental upper bound on information available to the user.
-    config = so.FastClusteringConfig
-    with patch.object(so, "FastClusteringConfig", lambda **kw: config(**{**kw, "num_clusters": count})):
-        process(profile)
+    process(profile, count)
     known = json.loads((profile / "result.json").read_bytes())
     engine = Engine()
     label = diarization._label
     for model in ("large-v3-turbo", "large-v3"):
         settings = Settings(model=model, language=language, diarize=True, words=True)
-        with patch.object(diarization, "_label", wraps=label) as observe:
+        original = []
+
+        def capture(segments, turns):
+            original.extend(segments)
+            label(segments, turns)
+
+        with patch.object(diarization, "_label", wraps=capture) as observe:
             result = engine.run(str(audio), settings, lambda *_: None, cancel)
         turns = [vars(t) for t in observe.call_args.args[1]] if observe.called else []
         auto = score(reference, result, turns)
-        label(result["segments"], [SimpleNamespace(**t) for t in known])
+        result["segments"] = original
+        label(original, [SimpleNamespace(**t) for t in known])
         print(
             json.dumps(dict(model=model, auto=auto, fixed=score(reference, result, known))), flush=True
         )

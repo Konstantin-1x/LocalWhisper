@@ -36,6 +36,68 @@ class DesktopTests(unittest.TestCase):
         self.win.show()
         QTest.qWait(50)
 
+    def test_speaker_count_queue_and_merge(self):
+        from PySide6.QtWidgets import QDialog, QListWidget, QMessageBox, QPushButton
+
+        from scripts.verify_app import wait
+
+        w = self.win
+        self.assertTrue(w.speaker_options.isHidden())
+        w.diarize.click()
+        self.assertFalse(w.speaker_options.isHidden())
+        self.assertEqual(w.speaker_count.currentData(), 0)
+        w.speaker_count.setCurrentIndex(w.speaker_count.findData(-1))
+        self.assertFalse(w.custom_count.isHidden())
+        w.custom_count.setValue(8)
+        w.save_options()
+        w.speaker_count.setCurrentIndex(0)
+        w.custom_count.setValue(7)
+        w.restore_options()
+        self.assertEqual(w.custom_count.value(), 8)
+        path = self.root / "talk.wav"
+        path.touch()
+        w.add_files([str(path)])
+        segments = [
+            dict(start=i, end=i + 1, text=str(i), speaker=name, words=[])
+            for i, name in enumerate("ABCB")
+        ]
+        with (
+            patch("src.models.installed", return_value=True),
+            patch(
+                "src.transcription.Engine.run", return_value=dict(duration=4, batch=8, segments=segments)
+            ) as run,
+        ):
+            w.start.click()
+            wait(lambda: not w.active)
+        self.assertEqual(run.call_args.args[1].speaker_count, 8)
+        self.assertEqual(w.history.get(w.last_key)["settings"]["speaker_count"], 8)
+        w.open_result()
+        editor = w.editor
+
+        def choose():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, QDialog):
+                choices = dialog.findChild(QListWidget)
+                for i in range(choices.count()):
+                    choices.item(i).setSelected(True)
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Объединить").click()
+
+        QTimer.singleShot(30, choose)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            editor.merge_speakers()
+
+        def names():
+            return "".join(s["speaker"] for s in editor.model.segments)
+
+        self.assertEqual(names(), "AAAA")
+        editor.undo.click()
+        self.assertEqual(names(), "ABCB")
+        editor.redo.click()
+        self.assertTrue(editor.save())
+        self.assertEqual(
+            [s["speaker"] for s in w.history.get(w.last_key)["result"]["segments"]], ["A"] * 4
+        )
+
     def test_result_actions_and_reading(self):
         w = self.win
         self.assertTrue(w.output.isHidden())

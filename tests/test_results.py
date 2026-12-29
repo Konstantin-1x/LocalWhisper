@@ -115,3 +115,29 @@ class ResultsTest(unittest.TestCase):
                 download(None, cancel)
             request.assert_not_called()
             self.assertFalse(list(self.root.iterdir()))
+
+    def test_single_voice_skips_speaker_model_and_rejects_invalid_counts(self):
+        from src.diarization import assign
+
+        with patch("src.diarization.installed") as installed:
+            assign("unused", self.segments, Event(), speaker_count=1)
+            self.assertEqual(self.segments[0]["speaker"], "Спикер 1")
+            for value in (-1, 33, True, "2"):
+                with self.assertRaises(ValueError):
+                    assign("unused", self.segments, Event(), speaker_count=value)
+            installed.assert_not_called()
+
+    def test_short_interjection_inside_long_turn(self):
+        turns = [
+            SimpleNamespace(start=0, end=4, speaker=0),
+            SimpleNamespace(start=1, end=1.3, speaker=1),
+        ]
+        words = [
+            dict(start=0, end=0.8, word="Я"),
+            dict(start=1.05, end=1.28, word=" да"),
+            dict(start=1.5, end=3, word=" продолжу"),
+        ]
+        rows = [dict(start=0, end=3, words=words, text="Я да продолжу")]
+        _label(rows, turns)
+        self.assertEqual([r["speaker"] for r in rows], ["Спикер 1", "Спикер 2", "Спикер 1"])
+        self.assertEqual(" ".join(r["text"] for r in rows), "Я да продолжу")

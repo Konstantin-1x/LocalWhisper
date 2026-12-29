@@ -437,6 +437,26 @@ class MainWindow(QMainWindow):
         self.diarize.setToolTip("Если понадобится модель спикеров, перед загрузкой покажем её размер.")
         self.words = QCheckBox("Временные метки слов")
         params.addWidget(self.diarize)
+        self.speaker_options = QWidget()
+        speakers = column(self.speaker_options)
+        speakers.setContentsMargins(0, 0, 0, 0)
+        self.speaker_count = combo(
+            [("Автоматически", 0), ("2 — Диалог", 2), 3, 4, 5, 6, ("Указать вручную", -1)]
+        )
+        self.speaker_count.setToolTip(
+            "Если число участников известно, укажите его для более точного разделения."
+        )
+        speakers.addLayout(field("Участников", self.speaker_count))
+        self.custom_count = Number(minimum=1, maximum=32, value=7)
+        self.custom_count.setAccessibleName("Количество участников")
+        speakers.addWidget(self.custom_count)
+        self.custom_count.hide()
+        self.speaker_count.currentIndexChanged.connect(
+            lambda: self.custom_count.setVisible(self.speaker_count.currentData() == -1)
+        )
+        self.speaker_options.hide()
+        self.diarize.toggled.connect(self.speaker_options.setVisible)
+        params.addWidget(self.speaker_options)
         params.addWidget(self.words)
         self.more = button("Расширенные параметры", self.toggle_options, "link")
         self.more.setIcon(nav_icon(11, True))
@@ -529,6 +549,10 @@ class MainWindow(QMainWindow):
             widget = getattr(self, key)
             widget.setCurrentText(self.prefs.value(key, widget.currentText()))
         self.beam.setValue(self.prefs.value("beam", self.beam.value(), type=int))
+        self.custom_count.setValue(self.prefs.value("custom_count", 7, type=int))
+        self.speaker_count.setCurrentIndex(
+            max(0, self.speaker_count.findData(self.prefs.value("speaker_count", 0, type=int)))
+        )
         for key in ("vad", "words", "diarize"):
             ctl = getattr(self, key)
             ctl.setChecked(self.prefs.value(key, ctl.isChecked(), type=bool))
@@ -544,6 +568,8 @@ class MainWindow(QMainWindow):
         for key in ("vad", "words", "diarize"):
             self.prefs.setValue(key, getattr(self, key).isChecked())
         self.prefs.setValue("beam", self.beam.value())
+        self.prefs.setValue("speaker_count", self.speaker_count.currentData())
+        self.prefs.setValue("custom_count", self.custom_count.value())
         self.prefs.setValue("preset", self.preset.currentIndex())
         self.prefs.setValue("output", self.output.text())
         # Temporary fallback must not overwrite the preferred GPU.
@@ -724,8 +750,17 @@ class MainWindow(QMainWindow):
             words=self.words.isChecked(),
             vad=self.vad.isChecked(),
             diarize=self.diarize.isChecked(),
+            speaker_count=(
+                self.custom_count.value()
+                if self.speaker_count.currentData() == -1
+                else self.speaker_count.currentData()
+            )
+            if self.diarize.isChecked()
+            else 0,
         )
-        if not self.ready([settings.model] + (["speaker"] if settings.diarize else [])):
+        if not self.ready(
+            [settings.model] + (["speaker"] if settings.diarize and settings.speaker_count != 1 else [])
+        ):
             return
         for path in self.selected:
             i = self.tasks.rowCount()
@@ -1113,7 +1148,9 @@ class MainWindow(QMainWindow):
         settings = Settings(**record["settings"])
         if self.cuda_ready is False and settings.device.startswith("cuda"):
             settings.device, settings.compute, settings.calibrate = "cpu", "int8", False
-        if not self.ready([settings.model] + (["speaker"] if settings.diarize else [])):
+        if not self.ready(
+            [settings.model] + (["speaker"] if settings.diarize and settings.speaker_count != 1 else [])
+        ):
             return
         i = self.tasks.rowCount()
         self.tasks.insertRow(i)

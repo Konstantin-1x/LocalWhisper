@@ -8,7 +8,7 @@ from pathlib import Path
 from src.diarization import EMBEDDER, speaker_root
 
 
-def process(work):
+def process(work, speaker_count=0):
     import numpy as np
     import sherpa_onnx as so
 
@@ -25,9 +25,9 @@ def process(work):
             num_threads=2,
             provider="cpu",
         ),
-        clustering=so.FastClusteringConfig(num_clusters=-1, threshold=0.5),
-        min_duration_on=0.3,
-        min_duration_off=0.5,
+        clustering=so.FastClusteringConfig(num_clusters=speaker_count or -1, threshold=0.8),
+        min_duration_on=0.18,
+        min_duration_off=0.3,
     )
     if not cfg.validate():
         raise RuntimeError("Проверьте файлы модели диаризации.")
@@ -48,7 +48,10 @@ def main():
     if work.parent != TEMP.resolve() or not (work / "audio.pcm").is_file():
         raise ValueError("Invalid PCM job")
     try:
-        process(work)
+        count = int(sys.argv[-2])
+        if not 0 <= count <= 32:
+            raise ValueError("Invalid speaker count")
+        process(work, count)
     except Exception as exc:
         (work / "error.txt").write_text(str(exc), "utf8")
         raise SystemExit(1) from exc
