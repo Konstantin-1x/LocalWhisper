@@ -114,4 +114,4 @@ Qt работает в основном потоке, распознавание
 
 ## Code signing policy
 
-Установщик и приложение версии rc.9 выпущены без подписи Authenticode. Проект запрашивает поддержку SignPath Foundation. [Правила подписи и проверка происхождения сборок](docs/SIGNING.md).
+Установщик и приложение версии rc.9 выпущены без подписи Authenticode. Официальные сборки доступны только в [GitHub Releases](https://github.com/Konstantin-1x/LocalWhisper/releases). [Как проверить происхождение сборки](docs/SIGNING.md).

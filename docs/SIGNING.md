@@ -2,11 +2,9 @@
 
 LocalWhisper is maintained by [Konstantin-1x](https://github.com/Konstantin-1x), who commits code, reviews contributions and approves releases and signing requests. External contributions require review. Signing accounts and repository access must use multi-factor authentication.
 
-**Status** — LocalWhisper through v0.9.0-rc.9 is unsigned. We are seeking approval from SignPath Foundation. The following attribution applies only to future releases explicitly identified as signed under that program.
+**Status** — LocalWhisper releases through v0.9.0-rc.9 have no Authenticode signature. GitHub Releases is the only official distribution channel. GitHub build attestations do not provide a Windows publisher certificate.
 
-> Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org/).
-
-Only the project's own LocalWhisper.exe and LocalWhisper-Online-Setup-x64.exe are candidates for signing. Third-party DLLs, optional NVIDIA downloads and model weights are outside this request. See the [privacy policy](PRIVACY.md) and [third-party notices](../packaging/THIRD_PARTY.md).
+See the [privacy policy](PRIVACY.md) and [third-party notices](../packaging/THIRD_PARTY.md).
 
 ## Проверка загрузки
 
