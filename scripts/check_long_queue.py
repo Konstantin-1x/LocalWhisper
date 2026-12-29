@@ -71,6 +71,18 @@ def check(folder, repeats):
         w.worker.done.connect(finished)
         print("seconds", files, "batch", w.batch.currentData(), "baseline MiB", memory(), flush=True)
         start = time.monotonic()
+        last_tick = start
+        longest_gap = 0.0
+
+        def heartbeat():
+            nonlocal last_tick, longest_gap
+            now = time.monotonic()
+            longest_gap = max(longest_gap, now - last_tick)
+            last_tick = now
+
+        timer = QTimer(interval=50)
+        timer.timeout.connect(heartbeat)
+        timer.start()
         QTest.mouseClick(w.start, Qt.LeftButton)
         assert w.active == "transcribe"
         peak = 0
@@ -87,6 +99,8 @@ def check(folder, repeats):
                 last = elapsed
             if elapsed > 3600:
                 raise TimeoutError("Queue did not finish")
+        timer.stop()
+        print("Longest Qt timer gap (50 ms interval), ms", round(longest_gap * 1000), flush=True)
         assert len(samples) == len(w.history.list()) == len(files)
         for i, (path, duration) in enumerate(files.items()):
             key = w.queue_key(i)

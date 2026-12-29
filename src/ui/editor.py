@@ -2,7 +2,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -98,6 +98,7 @@ class Editor(QWidget):
         self.dirty = False
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="autosave")
         self.job = None
+        self.flushing = False
         self.timer = QTimer(self, singleShot=True, interval=350)
         self.timer.timeout.connect(self.autosave)
         self.pages = QStackedLayout(self)
@@ -303,6 +304,7 @@ class Editor(QWidget):
             self.model.undo.clear()
             self.model.deleteLater()
         self.model = self.key = None
+        self.saved_rows = self.saving_rows = []
         self.dirty = False
 
     def shutdown(self):
@@ -380,6 +382,8 @@ class Editor(QWidget):
         self.actions()
 
     def autosave(self):
+        if self.flushing:
+            return
         if self.job and not self.job.done():
             self.timer.start(80)
             return
@@ -401,8 +405,21 @@ class Editor(QWidget):
     def finish_job(self):
         job, self.job = self.job, None
         try:
+            if not job.done():
+                # Keep painting and processing worker signals while SQLite is busy.
+                self.flushing = True
+                loop = QEventLoop()
+                poll = QTimer(interval=15)
+                poll.timeout.connect(lambda: loop.quit() if job.done() else None)
+                poll.start()
+                try:
+                    loop.exec(QEventLoop.ExcludeUserInputEvents)
+                finally:
+                    poll.stop()
+                    self.flushing = False
             job.result()
             self.saved_rows = self.saving_rows
+            self.saving_rows = []
         except Exception as e:
             self.dirty = True
             self.status.setText("Не сохранено")
@@ -413,6 +430,8 @@ class Editor(QWidget):
         return True
 
     def save(self):
+        if self.flushing:
+            return False
         self.timer.stop()
         if self.job and not self.finish_job():
             return False

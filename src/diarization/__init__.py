@@ -4,12 +4,11 @@ import json
 import subprocess
 import sys
 import tarfile
-from hashlib import file_digest, sha256
+from hashlib import file_digest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from urllib.request import urlopen
 
 from src.core import Cancelled
 
@@ -61,6 +60,8 @@ def _check(cancel):
 
 
 def download(progress, cancel):
+    from src.models import fetch_file
+
     _check(cancel)
     if find_spec("sherpa_onnx") is None:
         raise RuntimeError("Сначала установите компонент диаризации: .\\install.ps1 -Diarization")
@@ -76,20 +77,15 @@ def download(progress, cancel):
         for asset, size, digest in ASSETS:
             _check(cancel)
             target = stage / Path(asset).name
-            check = sha256()
-            with urlopen(BASE + asset, timeout=45) as response, target.open("wb") as out:
-                while block := response.read(256 * 1024):
-                    _check(cancel)
-                    check.update(block)
-                    out.write(block)
-                    done += len(block)
-                    progress(done, total)
-            if target.stat().st_size != size or check.hexdigest() != digest:
-                raise ValueError(f"Контрольная сумма не совпала: {target.name}")
+            fetch_file(BASE + asset, target, size, digest, done, total, progress, cancel)
+            done += size
         with tarfile.open(stage / f"{SEGMENTER}.tar.bz2", "r:bz2") as archive:
             for name in ("LICENSE", "model.onnx"):
                 with archive.extractfile(f"{SEGMENTER}/{name}") as file:
                     (stage / name).write_bytes(file.read())
+        with (stage / "model.onnx").open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != SEGMENTER_SHA256:
+                raise ValueError("Ошибка проверки модели сегментации.")
         _check(cancel)
         for name in ("LICENSE", "model.onnx", EMBEDDER):
             (stage / name).replace(root / name)

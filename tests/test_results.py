@@ -109,7 +109,7 @@ class ResultsTest(unittest.TestCase):
         with (
             patch("src.diarization.speaker_root", return_value=self.root),
             patch("src.diarization.find_spec"),
-            patch("src.diarization.urlopen") as request,
+            patch("src.models.fetch_file") as request,
         ):
             with self.assertRaises(Cancelled):
                 download(None, cancel)

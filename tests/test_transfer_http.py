@@ -14,6 +14,32 @@ from src import models
 from src.ui.models import install_selected
 
 
+@pytest.mark.parametrize("component", ["vad", "speaker"])
+def test_oversize_model_rejected_before_install(tmp_path, monkeypatch, component):
+    import sys
+    from threading import Event
+    from unittest.mock import MagicMock
+
+    from src import core, diarization
+
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status_code = 200
+    response.iter_content.return_value = iter([b"x" * (256 * 1024)] * 30)
+    monkeypatch.setattr("requests.get", lambda *args, **kwargs: response)
+    monkeypatch.setattr(core, "model_root", lambda: tmp_path)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(diarization, "speaker_root", lambda: tmp_path)
+    monkeypatch.setattr(diarization, "find_spec", lambda *_: True)
+    with pytest.raises(ValueError, match="Превышен размер"):
+        if component == "vad":
+            core.ensure_vad(Event())
+        else:
+            diarization.download(lambda *_: None, Event())
+    assert not list(tmp_path.rglob("*.onnx"))
+    assert all(p.stat().st_size <= 1245151 for p in tmp_path.rglob("*.part"))
+
+
 @pytest.mark.parametrize("mode", ["range", "restart", "corrupt"])
 def test_interrupted_transfer(tmp_path, monkeypatch, mode):
     app = QApplication.instance() or QApplication([])

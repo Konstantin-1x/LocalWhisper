@@ -58,22 +58,14 @@ def ensure_vad(cancel):
     path = model_root() / "silero" / VAD_FILE
     if vad_ready() and hashlib.sha256(path.read_bytes()).hexdigest() == VAD_HASH:
         return
-    import requests
+    from src.models import fetch_file
 
     url = (
         "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/v1.2.1/faster_whisper/assets/"
         + VAD_FILE
     )
-    response = requests.get(url, timeout=(12, 60))
-    response.raise_for_status()
-    if cancel.is_set():
-        raise Cancelled()
-    if hashlib.sha256(response.content).hexdigest() != VAD_HASH:
-        raise ValueError("Неверная контрольная сумма Silero VAD")
     path.parent.mkdir(exist_ok=True, parents=True)
-    tmp = path.with_suffix(".part")
-    tmp.write_bytes(response.content)
-    tmp.replace(path)
+    fetch_file(url, path, 1245151, VAD_HASH, 0, 1245151, lambda *_: None, cancel)
 
 
 class Cancelled(Exception):

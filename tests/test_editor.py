@@ -49,6 +49,38 @@ class EditorTest(unittest.TestCase):
         self.editor.show()
         QTest.qWait(20)
 
+    def test_busy_database_keeps_event_loop_alive_and_saves(self):
+        import sqlite3
+        from contextlib import closing
+
+        ed = self.editor
+        ed.model.patch("Правка", {0: {"text": "Исправлено"}})
+        ticks = []
+        with closing(sqlite3.connect(ed.history.database)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            poll = QTimer(interval=20)
+            poll.timeout.connect(lambda: ticks.append(True))
+            poll.start()
+            QTimer.singleShot(180, lock.rollback)
+            self.assertTrue(ed.save())
+            poll.stop()
+        self.assertGreaterEqual(len(ticks), 2)
+        self.assertEqual(ed.history.get(ed.key)["result"]["segments"][0]["text"], "Исправлено")
+
+    def test_failed_save_can_be_retried(self):
+        from unittest.mock import patch
+
+        ed = self.editor
+        ed.model.patch("Правка", {0: {"text": "Исправлено"}})
+        with (
+            patch.object(ed.history, "update", side_effect=OSError("disk full")),
+            patch("src.ui.editor.QMessageBox.warning"),
+        ):
+            self.assertFalse(ed.save())
+        self.assertTrue(ed.dirty)
+        self.assertTrue(ed.save())
+        self.assertEqual(ed.history.get(ed.key)["result"]["segments"][0]["text"], "Исправлено")
+
     def test_undo_time_replace_autosave(self):
         editor = self.editor
         editor.model.retime(1, 1.25, 1.99, 2)
