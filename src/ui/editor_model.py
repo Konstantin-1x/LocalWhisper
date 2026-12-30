@@ -97,6 +97,8 @@ class Transcript(QAbstractTableModel):
         if role in (Qt.DisplayRole, Qt.EditRole):
             if index.column() == 0:
                 return stamp(seg["start"]) + "\n" + stamp(seg["end"])
+            if role == Qt.DisplayRole and index.column() == 1 and seg.get("overlaps"):
+                return "⇄ " + seg.get("speaker", "")
             return seg.get("speaker" if index.column() == 1 else "text", "")
         if role == Qt.ToolTipRole:
             if index.column() == 2:
@@ -107,6 +109,10 @@ class Transcript(QAbstractTableModel):
                     lines.append("Исходные метки слов")
                     lines.extend(f"{stamp(w['start'])}   {w['word'].strip()}" for w in seg["words"])
                 return "\n".join(lines)
+            if seg.get("overlaps"):
+                return "Одновременная речь. Проверьте спикера.\n" + "\n".join(
+                    f"{stamp(a)} – {stamp(b)}" for a, b in seg["overlaps"]
+                )
             return seg.get("speaker", "")
 
     def flags(self, index):
@@ -155,7 +161,14 @@ class Transcript(QAbstractTableModel):
             raise ValueError("Начало должно быть не раньше начала предыдущей фразы.")
         if i + 1 < len(self.segments) and start > self.segments[i + 1]["start"]:
             raise ValueError("Начало не должно выходить за начало следующей фразы.")
-        self.patch("Изменение времени", {i: {"start": start, "end": end}})
+        changes = {"start": start, "end": end}
+        if "overlaps" in self.segments[i]:
+            changes["overlaps"] = [
+                [max(a, start), min(b, end)]
+                for a, b in self.segments[i]["overlaps"]
+                if a < end and b > start
+            ]
+        self.patch("Изменение времени", {i: changes})
 
     def merge(self, i):
         if not 0 <= i < len(self.segments) - 1:
@@ -167,6 +180,8 @@ class Transcript(QAbstractTableModel):
             "text": f"{a['text'].rstrip()} {b['text'].lstrip()}".strip(),
             "words": (a.get("words") or []) + (b.get("words") or []),
         }
+        if a.get("overlaps") or b.get("overlaps"):
+            combined["overlaps"] = a.get("overlaps", []) + b.get("overlaps", [])
         self.undo.push(Edit(self, "Объединение", [(i, [a, b], [combined])]))
 
     def split(self, i, cut, time):
@@ -182,4 +197,11 @@ class Transcript(QAbstractTableModel):
             {**seg, "text": left, "end": time, "words": words[:split_at]},
             {**seg, "text": right, "start": time, "words": words[split_at:]},
         ]
+        for part in parts:
+            if "overlaps" in part:
+                part["overlaps"] = [
+                    [max(a, part["start"]), min(b, part["end"])]
+                    for a, b in seg["overlaps"]
+                    if a < part["end"] and b > part["start"]
+                ]
         self.undo.push(Edit(self, "Разделение", [(i, [seg], parts)]))

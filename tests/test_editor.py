@@ -49,6 +49,24 @@ class EditorTest(unittest.TestCase):
         self.editor.show()
         QTest.qWait(20)
 
+    def test_review_overlap_and_edit(self):
+        from PySide6.QtCore import Qt
+
+        ed = self.editor
+        ed.model.patch("Перекрытие", {1: {"overlaps": [[1.25, 1.75]]}})
+        ed.select(0)
+        ed.next_overlap()
+        assert ed.view.currentIndex().row() == 1 and ed.pending == 1250
+        assert "Одновременная речь" in ed.model.index(1, 1).data(Qt.ToolTipRole)
+        ed.model.split(1, 6, 1.5)
+        assert ed.model.segments[2]["overlaps"] == [[1.5, 1.75]]
+        ed.model.undo.undo()
+        ed.model.retime(1, 1.8, 2, 2)
+        assert not ed.model.segments[1]["overlaps"]
+        ed.model.undo.undo()
+        ed.model.merge(0)
+        assert ed.model.segments[0]["overlaps"] == [[1.25, 1.75]]
+
     def test_busy_database_keeps_event_loop_alive_and_saves(self):
         import sqlite3
         from contextlib import closing

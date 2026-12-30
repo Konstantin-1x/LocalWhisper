@@ -1,6 +1,14 @@
 from scripts.score_speech import diarization, score
 
 
+def test_veche_csv_reference(tmp_path):
+    from scripts.check_speech import load_reference
+
+    path = tmp_path / "reference.csv"
+    path.write_text('speaker_id,start,end,text\n3,0.4,1.2,"Да, хорошо"\n', encoding="utf-8-sig")
+    assert load_reference(path) == [turn(0.4, 1.2, "3", "Да, хорошо")]
+
+
 def turn(start, end, speaker, text=""):
     return dict(start=start, end=end, speaker=speaker, text=text)
 

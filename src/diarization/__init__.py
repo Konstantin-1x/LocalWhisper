@@ -139,6 +139,33 @@ def _label(segments, turns):
                 }
             )
     segments[:] = labeled
+    _mark_overlap(segments, turns)
+
+
+def _mark_overlap(segments, turns):
+    """Keep actual concurrent intervals, without duplicating the recognized text."""
+    from bisect import bisect_right
+
+    intervals = []
+    active = []
+    for t in turns:
+        active = [a for a in active if a.end > t.start]
+        end = max((min(t.end, a.end) for a in active if a.speaker != t.speaker), default=t.start)
+        if end > t.start:
+            if intervals and intervals[-1][1] >= t.start:
+                intervals[-1][1] = max(intervals[-1][1], end)
+            else:
+                intervals.append([t.start, end])
+        active.append(t)
+    ends = [b for _, b in intervals]
+    for seg in segments:
+        seg.pop("overlaps", None)
+        i = bisect_right(ends, seg["start"])
+        while i < len(intervals) and intervals[i][0] < seg["end"]:
+            a, b = intervals[i]
+            if b - a >= 0.12:
+                seg.setdefault("overlaps", []).append([max(a, seg["start"]), min(b, seg["end"])])
+            i += 1
 
 
 def assign(path: str, segments: list, cancel, audio=None, prepared=None, speaker_count=0):

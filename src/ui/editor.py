@@ -446,8 +446,21 @@ class Editor(QWidget):
         menu.addAction("Переименовать во всей записи…", self.change_name)
         merge = menu.addAction("Объединить спикеров…", self.merge_speakers)
         merge.setEnabled(len({s.get("speaker") for s in self.model.segments if s.get("speaker")}) > 1)
+        review = menu.addAction("Следующая фраза с одновременной речью", self.next_overlap)
+        review.setEnabled(any(seg.get("overlaps") for seg in self.model.segments))
         menu.exec(self.rename.mapToGlobal(self.rename.rect().bottomLeft()))
         menu.deleteLater()
+
+    def next_overlap(self):
+        rows = self.model.segments
+        start = self.view.currentIndex().row() + 1
+        for offset in range(len(rows)):
+            index = (start + offset) % len(rows)
+            if intervals := rows[index].get("overlaps"):
+                self.select(index)
+                self.jump(round(intervals[0][0] * 1000), from_table=True)
+                self.view.scrollTo(self.model.index(index, 2), QAbstractItemView.PositionAtCenter)
+                return
 
     def merge_speakers(self):
         names = list(dict.fromkeys(s["speaker"] for s in self.model.segments if s.get("speaker")))

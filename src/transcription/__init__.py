@@ -89,6 +89,11 @@ class Engine:
                 dict(start=i / RATE, end=min(duration, i / RATE + 29))
                 for i in range(0, len(audio), 29 * RATE)
             ]
+        from .enhance import dictionary, suppress_noise
+
+        correct = dictionary(settings.aliases)
+        if settings.denoise and not calibration:
+            audio = suppress_noise(audio, cancel)
         stream, info = pipeline.transcribe(
             audio,
             language=language,
@@ -116,6 +121,8 @@ class Engine:
                 output.append(
                     dict(start=at(s.start), end=at(s.end), text=s.text.strip(), speaker="", words=words)
                 )
+                if correct:
+                    correct(output[-1])
                 if partial:
                     partial(output[-1].copy())
             progress(offset + min(duration, s.end))

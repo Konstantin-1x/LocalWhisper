@@ -1,6 +1,7 @@
 """Run both local models against a time-aligned JSON reference without publishing transcripts."""
 
 import argparse
+import csv
 import json
 import os
 import tempfile
@@ -10,7 +11,22 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def evaluate(audio, reference, language, profile):
+def load_reference(path):
+    if path.suffix.lower() == ".csv":
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            return [
+                dict(
+                    start=float(row["start"]),
+                    end=float(row["end"]),
+                    speaker=row["speaker_id"],
+                    text=row["text"],
+                )
+                for row in csv.DictReader(stream)
+            ]
+    return json.loads(path.read_bytes())
+
+
+def evaluate(audio, reference, language, profile, *, denoise=False):
     from scripts.score_speech import score
     from src import diarization
     from src.audio import windows
@@ -29,7 +45,7 @@ def evaluate(audio, reference, language, profile):
     engine = Engine()
     label = diarization._label
     for model in ("large-v3-turbo", "large-v3"):
-        settings = Settings(model=model, language=language, diarize=True, words=True)
+        settings = Settings(model=model, language=language, diarize=True, words=True, denoise=denoise)
         original = []
 
         def capture(segments, turns):
@@ -53,9 +69,14 @@ if __name__ == "__main__":
     parser.add_argument("audio", type=Path)
     parser.add_argument("reference", type=Path)
     parser.add_argument("--language", default="ru")
+    parser.add_argument("--denoise", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         os.environ["LOCALWHISPER_HOME"] = folder
         evaluate(
-            args.audio.resolve(), json.loads(args.reference.read_bytes()), args.language, Path(folder)
+            args.audio.resolve(),
+            load_reference(args.reference),
+            args.language,
+            Path(folder),
+            denoise=args.denoise,
         )

@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = (
     Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
 )
-VERSION = "0.9.0-rc.10"
+VERSION = "0.9.0-rc.11"
 LEGACY = ROOT / "data"
 DATA = Path(
     os.environ.get("LOCALWHISPER_HOME")
@@ -32,11 +32,17 @@ def model_root():
 
 
 def set_model_root(path):
+    from tempfile import NamedTemporaryFile
+
     directory = Path(path).expanduser().resolve()
     directory.mkdir(exist_ok=True, parents=True)
-    tmp = SETTINGS_DIR / "models.tmp"
-    tmp.write_text(str(directory), "utf8")
-    tmp.replace(SETTINGS_DIR / "models.txt")
+    with NamedTemporaryFile(dir=SETTINGS_DIR, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        tmp.write_text(str(directory), "utf8")
+        tmp.replace(SETTINGS_DIR / "models.txt")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 VAD_FILE = "silero_vad_v6.onnx"
@@ -86,6 +92,8 @@ class Settings:
     calibrate: bool = False
     hotwords: str = ""
     speaker_count: int = 0
+    denoise: bool = False
+    aliases: str = ""
 
 
 os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1")

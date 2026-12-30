@@ -483,6 +483,11 @@ class MainWindow(QMainWindow):
         self.vad = QCheckBox("Фильтровать тишину (VAD)")
         self.vad.setChecked(True)
         options.addWidget(self.vad)
+        self.denoise = QCheckBox("Подавлять фоновый шум")
+        self.denoise.setToolTip(
+            "Для постоянного шума. Может приглушать тихую речь. Исходный файл не меняется."
+        )
+        options.addWidget(self.denoise)
         self.advanced.hide()
         params.addWidget(self.advanced)
         params.addWidget(QFrame(objectName="divider"))
@@ -553,7 +558,7 @@ class MainWindow(QMainWindow):
         self.speaker_count.setCurrentIndex(
             max(0, self.speaker_count.findData(self.prefs.value("speaker_count", 0, type=int)))
         )
-        for key in ("vad", "words", "diarize"):
+        for key in ("vad", "words", "diarize", "denoise"):
             ctl = getattr(self, key)
             ctl.setChecked(self.prefs.value(key, ctl.isChecked(), type=bool))
         self.sync_preset()
@@ -565,7 +570,7 @@ class MainWindow(QMainWindow):
     def save_options(self):
         for key in ("model", "lang", "compute", "batch", "format"):
             self.prefs.setValue(key, getattr(self, key).currentText())
-        for key in ("vad", "words", "diarize"):
+        for key in ("vad", "words", "diarize", "denoise"):
             self.prefs.setValue(key, getattr(self, key).isChecked())
         self.prefs.setValue("beam", self.beam.value())
         self.prefs.setValue("speaker_count", self.speaker_count.currentData())
@@ -749,6 +754,10 @@ class MainWindow(QMainWindow):
             beam=self.beam.value(),
             words=self.words.isChecked(),
             vad=self.vad.isChecked(),
+            denoise=self.denoise.isChecked(),
+            aliases=self.terms.toPlainText()
+            if self.use_terms.isChecked() and "=>" in self.terms.toPlainText()
+            else "",
             diarize=self.diarize.isChecked(),
             speaker_count=(
                 self.custom_count.value()
@@ -1249,7 +1258,7 @@ class MainWindow(QMainWindow):
             return ""
         terms = {}
         for line in self.terms.toPlainText().splitlines():
-            text = " ".join(line.split())
+            text = " ".join(line.rsplit("=>", 1)[-1].split())
             if text:
                 terms.setdefault(text.casefold(), text)
         return ", ".join(terms.values())
@@ -1301,7 +1310,7 @@ class MainWindow(QMainWindow):
         self.terms.textChanged.connect(self.save_dictionary)
         layout.addWidget(self.terms)
         tip = label(
-            "Короткие списки работают лучше. Модель может пропустить конец длинного списка или добавить лишние слова.",
+            "Один термин на строку. Для точной замены целых слов укажите «айфон => iPhone» или «эйч ар => HR». Короткие списки работают лучше.",
             "muted",
         )
         tip.setWordWrap(True)

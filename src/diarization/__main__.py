@@ -37,7 +37,18 @@ def process(work, speaker_count=0):
         mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mapped,
     ):
         result = engine.process(np.frombuffer(mapped, dtype=np.float32))
-    turns = [dict(start=t.start, end=t.end, speaker=t.speaker) for t in result.sort_by_start_time()]
+        turns = [dict(start=t.start, end=t.end, speaker=t.speaker) for t in result.sort_by_start_time()]
+        if (
+            not speaker_count
+            and len(mapped) >= 180 * 16000 * 4
+            and len({t["speaker"] for t in turns}) >= 4
+        ):
+            from .refine import consolidate, samples
+
+            extractor = so.SpeakerEmbeddingExtractor(cfg.embedding)
+            turns = consolidate(
+                turns, samples(turns, np.frombuffer(mapped, dtype=np.float32), extractor)
+            )
     (work / "result.json").write_text(json.dumps(turns), "utf8")
 
 
