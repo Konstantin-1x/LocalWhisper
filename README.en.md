@@ -1,4 +1,4 @@
-# LocalWhisper
+# LocalWhisper 1.0
 
 [Русский](README.md) · [Windows releases](https://github.com/Konstantin-1x/LocalWhisper/releases) · [RTX 5070 measurements](docs/results.md)
 
@@ -8,13 +8,13 @@ Offline audio and video transcription for Windows with Faster Whisper, CTranslat
 
 ## Start
 
-On Windows 10/11 x64, download only LocalWhisper-Online-Setup-x64.exe. Setup verifies app.zip and optionally cuda.zip against embedded SHA-256 values. Clear CUDA for CPU INT8, or use an NVIDIA GPU with a compatible driver. Choose models during setup or add them later. The first installation needs internet access. Check SHA256SUMS.txt before running this unsigned preview.
+On Windows 10/11 x64, download [LocalWhisper-Online-Setup-x64.exe](https://github.com/Konstantin-1x/LocalWhisper/releases/download/v1.0.0/LocalWhisper-Online-Setup-x64.exe). Setup verifies app.zip and optionally cuda.zip against embedded SHA-256 values. A new installation defaults to CPU INT8. Select CUDA to use an NVIDIA GPU with a compatible driver. PCs with AMD or Intel graphics run transcription on the CPU. Choose models during setup or add them later. The first installation needs internet access. Check SHA256SUMS.txt before running this unsigned release.
 
 The first-run wizard checks GPU and runtime availability. Select a storage directory and confirm a model download, or skip setup. The catalogue includes tiny, base, small, medium, large-v3 and large-v3-turbo. Model weights are not bundled. First use adds Silero VAD. Optional speaker separation uses sherpa-onnx on CPU and requires two additional ONNX files. Network access is needed for installation and model retrieval. Media and transcripts are processed locally.
 
 Drop a file, select options and click «Расшифровать». Open the result, click a phrase to seek and double-click to edit. History and full file paths are stored unencrypted under %LOCALAPPDATA%\LocalWhisper\database. Settings, logs, cache, temp and models use separate subdirectories. You can export the full history manually in Settings. Use the ⏸ history entry to resume after a completed window or retry speaker separation. Choose an output folder for automatic exports. Custom model folders and original recordings survive uninstall.
 
-If CUDA is missing, check your driver and restore the full installation. Select CPU INT8 or a CUDA device in advanced settings. Optional batch tuning measures 4, 8 and 16 on the first eligible recording. Reduce batch size or choose INT8_FLOAT16 when VRAM is limited. Failed downloads can resume if the server supports ranges. Check logs/desktop.log for errors.
+If CUDA is missing, check your NVIDIA driver and use the CUDA download button in the status bar. Select CPU INT8 or a CUDA device in advanced settings. Optional batch tuning measures 4, 8 and 16 on the first eligible recording. Reduce batch size or choose INT8_FLOAT16 when VRAM is limited. Failed downloads can resume if the server supports ranges. Check logs/desktop.log for errors.
 
 ## Model updates and benchmarks
 
@@ -28,4 +28,4 @@ On 144.8 seconds of synthesized Russian speech, large-v3 FP16 at batch 8, beam 5
 
 For release builds, use CPython 3.12.10 x64, a clean virtual environment and pip install --no-deps -r requirements-lock.txt followed by pip check. Run python main.py, python -m pytest -q, ruff check . and ruff format --check . . Build with python -m scripts.compiler, python -m scripts.reproduce and python -m scripts.check_setup. Two isolated builds on the same host must match byte for byte before release. Different hosts and Python builds can still produce different binaries. The compiler helper verifies and extracts portable Inno Setup. CI tests do not require a GPU. See [build instructions](README.md#разработка-и-сборка) and [test report](docs/testing.md).
 
-No project license has been assigned. [Third-party notices](packaging/THIRD_PARTY.md) apply separately.
+LocalWhisper source code is available under the [MIT license](LICENSE). [Third-party notices](packaging/THIRD_PARTY.md) apply separately.

@@ -72,7 +72,7 @@ def check():
             compiler = os.getenv("ISCC") or str(Path("build/inno/ISCC.exe").resolve())
             subprocess.run([compiler, "/Q", f"/O{folder}", "/FCheck", script], check=True)
             for mode, tasks, expected in [
-                ("cpu", "!cuda", ["/app.zip"]),
+                ("cpu", None, ["/app.zip"]),
                 ("add-cuda", "cuda", ["/app.zip", "/cuda.zip"]),
                 ("gpu", "cuda", ["/app.zip", "/cuda.zip"]),
                 ("update", "cuda", ["/app.zip"]),
@@ -89,7 +89,7 @@ def check():
                         "/NORESTART",
                         "/SUPPRESSMSGBOXES",
                         f"/DIR={target}",
-                        f"/TASKS={tasks}",
+                        *([f"/TASKS={tasks}"] if tasks else []),
                         f"/LOG={log}",
                     ],
                     check=True,

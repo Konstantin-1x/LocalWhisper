@@ -9,7 +9,7 @@ from zipfile import ZipFile
 from src.core import Cancelled
 from src.models import fetch_file, valid
 
-URL = "https://github.com/Konstantin-1x/LocalWhisper/releases/download/v0.9.0-rc.5/cuda.zip"
+URL = "https://github.com/Konstantin-1x/LocalWhisper/releases/download/v1.0.0/cuda.zip"
 SHA = "62314051df7f019edafb9c10f0e552469abfa1dcee4b0318a657dcbe964dd104"
 SIZE = 1324888913
 UNPACKED = 2045046368

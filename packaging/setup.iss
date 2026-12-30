@@ -1,8 +1,8 @@
 [Setup]
 AppId=LocalWhisper.Desktop.x64
 AppName=LocalWhisper
-AppVersion=0.9.0-rc.11
-VersionInfoVersion=0.9.0.11
+AppVersion=1.0.0
+VersionInfoVersion=1.0.0.0
 AppPublisher=Konstantin-1x
 AppPublisherURL=https://github.com/Konstantin-1x/LocalWhisper
 DefaultDirName={localappdata}\Programs\LocalWhisper
@@ -28,7 +28,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
-Name: cuda; Description: "NVIDIA CUDA / cuDNN (GPU, ~1.33 GB)"
+Name: cuda; Description: "NVIDIA CUDA / cuDNN (NVIDIA GPU, ~1.32 GB)"; Flags: unchecked
 Name: tiny; Description: "tiny (78 MB)"; Flags: unchecked
 Name: base; Description: "base (148 MB)"; Flags: unchecked
 Name: small; Description: "small (486 MB)"; Flags: unchecked

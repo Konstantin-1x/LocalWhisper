@@ -28,6 +28,14 @@ def test_release_channels():
         u.choose(releases, "1.0.0-rc.9")
 
 
+def test_first_stable_upgrade():
+    releases = [release("1.0.0"), release("0.9.0-rc.11")]
+    for previous in ("0.9.0-rc.9", "0.9.0-rc.10", "0.9.0-rc.11"):
+        update = u.choose(releases, previous)
+        assert update.version == "1.0.0" and update.compatible
+    assert u.choose([release("2.0.0-rc.1"), *releases], "1.0.0") is None
+
+
 def test_extract(tmp_path):
     archive = tmp_path / "app.zip"
     with ZipFile(archive, "w") as z:

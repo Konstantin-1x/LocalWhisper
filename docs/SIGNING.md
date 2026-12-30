@@ -2,19 +2,19 @@
 
 LocalWhisper is maintained by [Konstantin-1x](https://github.com/Konstantin-1x), who commits code, reviews contributions and approves releases and signing requests. External contributions require review. Signing accounts and repository access must use multi-factor authentication.
 
-**Status** — LocalWhisper releases through v0.9.0-rc.9 have no Authenticode signature. GitHub Releases is the only official distribution channel. GitHub build attestations do not provide a Windows publisher certificate.
+**Status** — LocalWhisper releases through v1.0.0 have no Authenticode signature. GitHub Releases is the only official distribution channel. GitHub build attestations do not provide a Windows publisher certificate.
 
 See the [privacy policy](PRIVACY.md) and [third-party notices](../packaging/THIRD_PARTY.md).
 
 ## Проверка загрузки
 
-Скачивайте программу со [страницы релизов](https://github.com/Konstantin-1x/LocalWhisper/releases). Для rc.9 сравните результат команды PowerShell с записью в SHA256SUMS.txt того же выпуска.
+Скачивайте программу со [страницы релизов](https://github.com/Konstantin-1x/LocalWhisper/releases). Сравните результат команды PowerShell с записью в SHA256SUMS.txt того же выпуска.
 
 ```powershell
 Get-FileHash .\LocalWhisper-Online-Setup-x64.exe -Algorithm SHA256
 ```
 
-Начиная со следующей сборки по тегу, GitHub Actions создаёт подтверждения происхождения для установщика, двух ZIP-архивов, SHA256SUMS.txt и build-info.json. В GitHub CLI укажите точный тег скачанного релиза.
+GitHub Actions создаёт подтверждения происхождения для установщика, двух ZIP-архивов, SHA256SUMS.txt и build-info.json. В GitHub CLI укажите точный тег скачанного релиза.
 
 ```powershell
 $tag = Read-Host 'Тег релиза с префиксом v'
